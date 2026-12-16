@@ -1387,7 +1387,11 @@ void _decompress(State s) {
     }
 
     _jumpToByteBoundary(s);
-    _checkHealth(s, 1);
+    // Unlike the reference Java decoder, bytes after the end of the stream
+    // are ignored, as the reference C decoder and browsers do. Java only
+    // rejected them when the end of the input was already buffered, so it
+    // depended on how many there were.
+    _checkHealth(s);
   }
 }
 
@@ -1721,7 +1725,8 @@ void _doReadMoreInput(State s) {
   _bytesToNibbles(s, bytesInBuffer);
 }
 
-void _checkHealth(State s, int endOfStream) {
+/// Throws if the decoder read past the end of the input.
+void _checkHealth(State s) {
   if (s.endOfStreamReached == 0) {
     return;
   }
@@ -1731,10 +1736,6 @@ void _checkHealth(State s, int endOfStream) {
 
   if (byteOffset > s.tailBytes) {
     throw const BrotliException('Read after end');
-  }
-
-  if ((endOfStream != 0) && (byteOffset != s.tailBytes)) {
-    throw const BrotliException('Unused bytes after end');
   }
 }
 
@@ -1787,7 +1788,7 @@ void _initBitReader(State s) {
 
 void _prepare(State s) {
   _readMoreInput(s);
-  _checkHealth(s, 0);
+  _checkHealth(s);
   _doFillBitWindow(s);
   _doFillBitWindow(s);
 }
@@ -1864,7 +1865,7 @@ void _copyBytes(State s, Int8List data, int offset, int length) {
       length--;
     }
 
-    _checkHealth(s, 0);
+    _checkHealth(s);
 
     return;
   }

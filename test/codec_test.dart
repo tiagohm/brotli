@@ -92,25 +92,56 @@ void main() {
     });
   });
 
+  // Like the reference C decoder and browsers, and unlike the Java one, which
+  // only rejected a few of them (see https://github.com/tiagohm/brotli/issues/3).
+  group('bytes after the end of the stream', () {
+    test('are ignored', () {
+      for (final count in [1, 3, 100, 4096, 10000]) {
+        expect(
+          utf8.decode(brotli.decode([..._hello, ...List.filled(count, 42)])),
+          _helloText,
+          reason: '$count trailing bytes',
+        );
+      }
+    });
+
+    test('are ignored when transforming a stream', () async {
+      final output = await brotli.decodeStream(
+        Stream.fromIterable([
+          _hello,
+          const [1, 2, 3],
+        ]),
+      );
+
+      expect(output, _helloText);
+    });
+
+    // `SimplePrefixPlusExtraData` of the synthetic test suite, disabled there
+    // because the Java decoder rejects it.
+    test('are ignored after padding', () {
+      const input = [
+        0x1b, 0x03, 0x00, 0x00, 0xa0, 0xc3, 0xc4, 0xc6, 0xc8, //
+        0x02, 0x00, 0x70, 0xb0, 0x65, 0x12, 0x03, 0x24, 0x00, //
+        0x00, 0xee, 0xb4, 0x51, 0xa0, 0x1d, 0x55, 0xaa, //
+      ];
+
+      expect(brotli.decodeToString(input), 'abcd');
+    });
+
+    test('do not hide truncated streams', () {
+      expect(
+        () => brotli.decode(_hello.sublist(0, _hello.length - 1)),
+        throwsA(isA<BrotliException>()),
+      );
+    });
+  });
+
   group('BrotliException', () {
     test('is thrown for invalid input', () {
       expect(() => brotli.decode(const []), throwsA(isA<BrotliException>()));
       expect(
         () => brotli.decode(_hello.sublist(0, _hello.length - 2)),
         throwsA(isA<BrotliException>()),
-      );
-    });
-
-    test('is thrown for unused trailing bytes', () {
-      expect(
-        () => brotli.decode([..._hello, 0]),
-        throwsA(
-          isA<BrotliException>().having(
-            (e) => e.message,
-            'message',
-            'Unused bytes after end',
-          ),
-        ),
       );
     });
 

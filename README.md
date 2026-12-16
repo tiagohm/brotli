@@ -119,6 +119,9 @@ try {
 }
 ```
 
+Truncated streams are rejected, while bytes after the end of a complete stream
+are ignored, as browsers and the reference C decoder do.
+
 ## Development
 
 ```sh

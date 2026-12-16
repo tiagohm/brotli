@@ -24,11 +24,14 @@ This release modernizes the package for Dart 3.
 
 - Fixed decoding on the web when compiled to JavaScript (dart2js), where the
   64-bit bit reader produced wrong results. A 32-bit bit reader is now used
-  there. WebAssembly (dart2wasm) is supported as well.
+  there. WebAssembly (dart2wasm) is supported as well
+  ([#5](https://github.com/tiagohm/brotli/issues/5)).
 - The chunked conversion sink (used when transforming streams) now honors
   `compoundDictionary`.
-- Chunks emitted while transforming a stream are no longer reused, so they can
-  be safely retained by listeners.
+- Chunks emitted while transforming a stream are no longer reused. Before, a
+  chunk could be overwritten by the next one before an asynchronous listener
+  read it, silently corrupting outputs larger than 16 KiB (as with
+  `dio_brotli_transformer`).
 - Decoded bytes are no longer signed when transforming a stream.
 - Fixed compound dictionary copies, which read from the wrong offset (producing
   garbage) unless they started at the beginning of the dictionary.
@@ -38,6 +41,11 @@ This release modernizes the package for Dart 3.
   `RangeError`. It now matches the reference C decoder.
 - Fixed the output being truncated when a compound dictionary copy reached the
   end of the ring buffer.
+- Bytes after the end of the stream are now ignored, like the reference C
+  decoder and browsers do, instead of failing with `Unused bytes after end`.
+  That error only happened when there were few of them, so it depended on the
+  input ([#3](https://github.com/tiagohm/brotli/issues/3)). Truncated streams
+  are still rejected.
 
 ### Improvements
 
