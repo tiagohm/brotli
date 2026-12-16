@@ -594,9 +594,8 @@ final class LongestMatchHasher extends Hasher {
     final buckets = _buckets;
     final tags = _tags;
     final tag = hash & 0xFF;
-    // With tags, the slots are visited from the oldest, and only the
-    // `65535 - num` that were set (`GetMatchingTagMask`); without, from the
-    // newest.
+    // The slots are visited from the newest: with tags, only the `65535 - num`
+    // that were set, in the bit order of `GetMatchingTagMask`.
     final used = hasTags ? (65535 - num) & 0xFFFF : num;
     final count = _blockSize < used ? _blockSize : used;
     final head = hasTags ? num + 1 : num - 1;

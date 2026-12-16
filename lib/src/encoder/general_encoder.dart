@@ -289,7 +289,7 @@ final class GeneralEncoder implements StreamEncoder {
   }
 
   /// `ChooseHasher`, as built with `BROTLI_MAX_SIMD_QUALITY` = 6 (GCC and
-  /// Clang on x86-64), whose hashers with tags serve qualities 5 and 6.
+  /// Clang on 64-bit platforms), whose hashers with tags serve qualities 5 and 6.
   Hasher _chooseHasher() {
     if (quality < 4) {
       return quality == 2 ? QuicklyHasher.h2() : QuicklyHasher.h3();

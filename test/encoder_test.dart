@@ -85,6 +85,29 @@ void main() {
     test('empty input', () {
       for (final quality in _qualities) {
         expect(BrotliEncoder(quality: quality).convert(const []), [6]);
+
+        // A stream: the encoder ends it without input, flushed or not.
+        for (final windowBits in [10, 16, 22]) {
+          for (final flush in [false, true]) {
+            final output = BytesBuilder();
+            final sink = BrotliEncoder(
+              quality: quality,
+              windowBits: windowBits,
+            ).startChunkedConversion(_OutputSink(output));
+
+            if (flush) {
+              sink.flush();
+            }
+
+            sink.close();
+
+            final encoded = output.takeBytes();
+            final reason = 'quality $quality, window $windowBits, flush $flush';
+
+            expect(encoded, isNotEmpty, reason: reason);
+            expect(brotli.decode(encoded), isEmpty, reason: reason);
+          }
+        }
       }
     });
 
@@ -236,42 +259,87 @@ void main() {
 
     test('accepts chunks that are not Uint8List', () {
       final input = assets['alice.txt']!;
-      const encoder = BrotliEncoder(quality: 0, windowBits: 10);
-      final expected = _encodeInChunks(encoder, input, [input.length]);
 
-      for (final size in [1, 700, 1024, 5000]) {
-        final output = BytesBuilder();
-        final sink = encoder.startChunkedConversion(_OutputSink(output));
+      for (final quality in [0, 5]) {
+        final encoder = BrotliEncoder(quality: quality, windowBits: 10);
+        final expected = _encodeInChunks(encoder, input, [input.length]);
 
-        for (var i = 0; i < input.length; i += size) {
-          // Growable lists, mixed with Uint8List ones.
-          final chunk = input.sublist(i, min(i + size, input.length));
-          sink.add(i.isEven ? chunk.toList() : chunk);
+        for (final size in [1, 700, 1024, 5000]) {
+          final output = BytesBuilder();
+          final sink = encoder.startChunkedConversion(_OutputSink(output));
+
+          for (var i = 0; i < input.length; i += size) {
+            // Growable lists, mixed with Uint8List ones.
+            final chunk = input.sublist(i, min(i + size, input.length));
+            sink.add(i.isEven ? chunk.toList() : chunk);
+          }
+
+          sink.close();
+
+          expect(output.takeBytes(), expected, reason: 'quality $quality, chunks of $size bytes');
         }
-
-        sink.close();
-
-        expect(output.takeBytes(), expected, reason: 'chunks of $size bytes');
       }
     });
 
     test('stops for good after the output sink throws', () {
       final input = assets['alice.txt']!;
-      final output = _FailingSink(failAt: 2);
-      final sink = const BrotliEncoder(windowBits: 16).startChunkedConversion(output);
 
-      // alice.txt is more than two blocks of 64 KiB: the second one fails.
-      expect(() => sink.add(input), throwsStateError);
-      expect(output.adds, 2);
+      // alice.txt is more than two blocks of 64 KiB: at quality 1, the second
+      // one fails; at quality 5, the first meta-block does, written once 128
+      // KiB are gathered.
+      for (final (quality, failAt) in [(1, 2), (5, 1)]) {
+        final output = _FailingSink(failAt: failAt);
+        final sink = BrotliEncoder(quality: quality, windowBits: 16).startChunkedConversion(output);
 
-      expect(() => sink.add(input), throwsStateError);
-      expect(sink.flush, throwsStateError);
+        expect(() => sink.add(input), throwsStateError, reason: 'quality $quality');
+        expect(output.adds, failAt);
 
-      // Closing still closes the output sink, without writing to it.
-      sink.close();
+        expect(() => sink.add(input), throwsStateError);
+        expect(sink.flush, throwsStateError);
 
-      expect(output.adds, 2);
-      expect(output.closeCount, 1);
+        // Closing still closes the output sink, without writing to it.
+        sink.close();
+
+        expect(output.adds, failAt);
+        expect(output.closeCount, 1);
+      }
+    });
+
+    test('rejects calls from the output sink while it emits output', () {
+      final input = assets['alice.txt']!;
+
+      for (final quality in [1, 5]) {
+        final output = BytesBuilder();
+        final errors = <Object>[];
+        late final BrotliEncoderSink sink;
+
+        sink = BrotliEncoder(quality: quality).startChunkedConversion(
+          _CallbackSink((data) {
+            output.add(data);
+
+            for (final call in [
+              () => sink.add([1]),
+              sink.flush,
+              sink.close,
+            ]) {
+              try {
+                call();
+              } on StateError catch (error) {
+                errors.add(error);
+              }
+            }
+          }),
+        );
+
+        sink
+          ..add(input)
+          ..flush()
+          ..close();
+
+        // The calls changed nothing: the output is the input alone.
+        expect(errors, isNotEmpty, reason: 'quality $quality');
+        expect(brotli.decode(output.takeBytes()), input, reason: 'quality $quality');
+      }
     });
 
     test('closes the output sink, once', () {
