@@ -1,42 +1,125 @@
+## 1.0.0
+
+> [!NOTE]
+> First of all, I'm sorry for leaving this package without updates for more
+> than three years. I didn't realize how many people were using it, and I ended
+> up neglecting it. Thank you for your patience, and for keeping on using it.
+> It's maintained again, so feel free to open issues and pull requests.
+
+This release modernizes the package for Dart 3.
+
+### Breaking changes
+
+- Requires Dart 3.8 or later.
+- `BrotliCodec`, `BrotliDecoder` and `BrotliException` are now `final`
+  classes and can no longer be extended or implemented.
+- `BrotliException` now extends `FormatException`, and its `toString()`
+  returns `BrotliException: <message>`.
+- `BrotliCodec.decodeToString` now decodes the output as UTF-8 by default,
+  like `decodeStream`. Previously each byte was mapped to the character with
+  the same code; pass `encoding: latin1` to keep that behavior. The `encoding`
+  parameter is no longer nullable.
+
+### Fixes
+
+- Fixed decoding on the web when compiled to JavaScript (dart2js), where the
+  64-bit bit reader produced wrong results. A 32-bit bit reader is now used
+  there. WebAssembly (dart2wasm) is supported as well
+  ([#5](https://github.com/tiagohm/brotli/issues/5)).
+- The chunked conversion sink (used when transforming streams) now honors
+  `compoundDictionary`.
+- Chunks emitted while transforming a stream are no longer reused. Before, a
+  chunk could be overwritten by the next one before an asynchronous listener
+  read it, silently corrupting outputs larger than 16 KiB (as with
+  `dio_brotli_transformer`).
+- Decoded bytes are no longer signed when transforming a stream.
+- Fixed compound dictionary copies, which read from the wrong offset (producing
+  garbage) unless they started at the beginning of the dictionary.
+- Fixed the bounds check of compound dictionary copies, inherited reversed from
+  the reference Java decoder: valid copies ending before the end of the
+  dictionary were rejected, while copies running past it crashed with a
+  `RangeError`. It now matches the reference C decoder.
+- Fixed the output being truncated when a compound dictionary copy reached the
+  end of the ring buffer.
+- Bytes after the end of the stream are now ignored, like the reference C
+  decoder and browsers do, instead of failing with `Unused bytes after end`.
+  That error only happened when there were few of them, so it depended on the
+  input ([#3](https://github.com/tiagohm/brotli/issues/3)). Truncated streams
+  are still rejected.
+- Commands inserting more literals than their meta-block holds are now rejected
+  before decoding them, as in the reference C decoder. Before, up to 16 MiB of
+  invalid data were decoded, and handed to stream listeners, before the error:
+  a 24-byte input was enough. No output is emitted past the end of a
+  meta-block anymore.
+- With a single block type, the block count is now 2^24 as specified by
+  RFC 7932 (instead of 2^28, as in the Java decoder), and running out of it is
+  an error, as in the C decoder, instead of reading a block switch from an
+  empty tree.
+
+### Improvements
+
+- New `largeWindow` option in `BrotliCodec` and `BrotliDecoder` to decode
+  streams that use the "Large Window Brotli" extension
+  (`brotli --large_window`). Those streams are still rejected by default, now
+  with a clear error message.
+- `brotli.decode`, `brotliDecode` and `BrotliDecoder.convert` now return a
+  `Uint8List`.
+- `BrotliCodec.decoder` now returns a `BrotliDecoder`.
+- The chunked conversion sink is a `ByteConversionSink`, supporting `addSlice`.
+- Decoding is faster, thanks to typed internal buffers and fewer copies.
+- Stricter static analysis, API documentation for every public member, a
+  runnable example and a benchmark.
+- Tests run on the Dart VM and in browsers, with JavaScript and WebAssembly.
+- Clearer error messages, named after the error codes of the reference
+  decoders.
+- Ported the test suites of the reference Java decoder: the 46 synthetic
+  streams of `SynthTest` (regenerated with `tool/generate_synth_test.dart`),
+  plus checksums of the static dictionary and of every transform.
+
 ## 0.6.0
- - Dart SDK >= 2.14
- - Compound Dictionary
- - Some fixes
+
+- Dart SDK >= 2.14
+- Compound Dictionary
+- Some fixes
 
 ## 0.5.0
- - Null safety support
+
+- Null safety support
 
 ## 0.4.0
- - Web support ([#1](https://github.com/tiagohm/brotli/pull/1))
+
+- Web support ([#1](https://github.com/tiagohm/brotli/pull/1))
 
 ## 0.3.0+1
- - Update documentation.
+
+- Update documentation.
 
 ## 0.3.0
- - Otimisations.
- - New methods: `brotliDecode` and `decodeStream`.
- - Add `encoding` parameter to `decodeToString` method.
+
+- Optimizations.
+- New methods: `brotliDecode` and `decodeStream`.
+- Add `encoding` parameter to `decodeToString` method.
 
 ## 0.2.2
 
- - Bug fix.
+- Bug fix.
 
 ## 0.2.1
 
- - Bug fix.
+- Bug fix.
 
 ## 0.2.0
 
- - Implemented startChunkedConversion method.
+- Implemented startChunkedConversion method.
 
 ## 0.1.1
 
- - Added const variable to BrotliCodec class.
+- Added const variable to BrotliCodec class.
 
 ## 0.1.0+1
 
- - Lint fixes.
+- Lint fixes.
 
 ## 0.1.0
 
- - Initial version.
+- Initial version.

@@ -1,8 +1,8 @@
-import '../helper.dart';
+import 'dart:typed_data';
 
 // ignore_for_file: public_member_api_docs
 
-final List<int> cmdLookup = _unpackCommandLookupTable();
+final Int16List commandLookup = _unpackCommandLookupTable();
 
 const _insertLengthNBits = [
   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, //
@@ -16,10 +16,10 @@ const _copyLengthNBits = [
   0x05, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x18, //
 ];
 
-List<int> _unpackCommandLookupTable() {
-  final cmdLookup = createInt16List(2816);
-  final insertLengthOffsets = createInt16List(24);
-  final copyLengthOffsets = createInt16List(24);
+Int16List _unpackCommandLookupTable() {
+  final cmdLookup = Int16List(2816);
+  final insertLengthOffsets = Int16List(24);
+  final copyLengthOffsets = Int16List(24);
 
   copyLengthOffsets[0] = 2;
 
@@ -43,7 +43,8 @@ List<int> _unpackCommandLookupTable() {
         (((0x29850 >> (rangeIdx * 2)) & 0x3) << 3) | ((cmdCode >> 3) & 7);
     final copyCode = (((0x26244 >> (rangeIdx * 2)) & 0x3) << 3) | (cmdCode & 7);
     final copyLengthOffset = copyLengthOffsets[copyCode];
-    final distanceContext = distanceContextOffset +
+    final distanceContext =
+        distanceContextOffset +
         (copyLengthOffset > 4 ? 3 : copyLengthOffset - 2);
     final index = cmdCode * 4;
 

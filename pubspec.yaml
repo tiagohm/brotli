@@ -1,11 +1,23 @@
 name: brotli
-description: Pure Dart Brotli decoder.
-version: 0.6.0
+description: >-
+  A pure Dart Brotli (RFC 7932) decoder with no native dependencies.
+  Works on the Dart VM, Flutter and the web (JavaScript and WebAssembly).
+version: 1.0.0
 homepage: https://github.com/tiagohm/brotli
+repository: https://github.com/tiagohm/brotli
+issue_tracker: https://github.com/tiagohm/brotli/issues
+
+topics:
+  - brotli
+  - compression
+  - decompression
+  - codec
+  - rfc7932
 
 environment:
-  sdk: ">=2.14.0 <4.0.0"
+  sdk: ^3.8.0
 
 dev_dependencies:
-  test: ^1.24.2
-  lints: ^2.1.0
+  lints: ^6.1.0
+  stream_channel: ^2.1.4
+  test: ^1.26.0
