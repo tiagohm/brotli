@@ -83,3 +83,68 @@ int hash4or6(Uint8List data, int p, int length, int tableBits) {
 
   return ((bytes << 16) * _hashMul32) >>> (64 - tableBits);
 }
+
+/// `kHashMul64`, as its high and low 32 bits.
+const _hashMul64High = 0x1FE35A7B;
+const _hashMul64Low = 0xD3579BD3;
+
+/// The 4 bytes at [p], little endian.
+int load32(Uint8List data, int p) => data[p] | (data[p + 1] << 8) | (data[p + 2] << 16) | (data[p + 3] * 0x1000000);
+
+/// `a * b` modulo 2^32, for 32-bit [a] and [b].
+int mul32(int a, int b) {
+  if (_isJsNumber) {
+    // Products of 16 and 32 bits are exact.
+    return ((a & 0xFFFF) * b + (((a >>> 16) * b) % 0x10000) * 0x10000) % 0x100000000;
+  }
+
+  return (a * b) & 0xFFFFFFFF;
+}
+
+/// `(load32(data, p) * kHashMul32) >> (32 - bits)`, as `uint32_t` in C.
+int hash32(Uint8List data, int p, int bits) => mul32(load32(data, p), _hashMul32) >>> (32 - bits);
+
+/// The top [bits] bits (at most 23) of `(bytes << (64 - 8 * length)) *
+/// kHashMul64` modulo 2^64, where `bytes` are the [length] bytes (5 or 7) at
+/// [p], as the 64-bit hashes of C.
+int hash64(Uint8List data, int p, int length, int bits) {
+  final low = load32(data, p);
+  var high = data[p + 4];
+
+  if (length > 5) {
+    high |= (data[p + 5] << 8) | (data[p + 6] << 16);
+  }
+
+  if (!_isJsNumber) {
+    final bytes = low | (high << 32);
+    return ((bytes << (64 - 8 * length)) * (_hashMul64High << 32 | _hashMul64Low)) >>> (64 - bits);
+  }
+
+  // (bytes * kHashMul64) modulo 2^(8 * length), then its top bits.
+  final (productHigh, productLow) = _mul64(high, low, _hashMul64High, _hashMul64Low);
+  final width = 8 * length;
+  final shift = width - bits;
+  final top = productHigh & ((1 << (width - 32)) - 1);
+
+  if (shift >= 32) {
+    return top >>> (shift - 32);
+  }
+
+  return (top << (32 - shift)) | (productLow >>> shift);
+}
+
+/// The 64-bit product of `(xHigh, xLow)` and `(yHigh, yLow)` modulo 2^64, as
+/// its high and low 32 bits, with exact JavaScript arithmetic.
+(int, int) _mul64(int xHigh, int xLow, int yHigh, int yLow) {
+  final a = xLow & 0xFFFF;
+  final b = xLow >>> 16;
+  final c = yLow & 0xFFFF;
+  final d = yLow >>> 16;
+  final middle = b * c + a * d;
+  final low = a * c + (middle % 0x10000) * 0x10000;
+  final productLow = low % 0x100000000;
+  final carry = (low - productLow) ~/ 0x100000000;
+  final high = b * d + middle ~/ 0x10000 + carry;
+
+  return (((high % 0x100000000) + mul32(xHigh, yLow) + mul32(xLow, yHigh)) % 0x100000000, productLow);
+}

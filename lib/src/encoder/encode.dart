@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'bit_writer.dart';
 import 'compress_fragment.dart';
 import 'compress_fragment_two_pass.dart';
+import 'general_encoder.dart';
 
 /// The smallest and largest window sizes, in bits.
 const minWindowBits = 10;
@@ -25,17 +26,45 @@ enum EncoderOperation {
   finish,
 }
 
+/// Compresses a stream.
+abstract interface class StreamEncoder {
+  /// Whether the stream was finished.
+  bool get isFinished;
+
+  /// Whether writing the output failed, which ends the stream.
+  bool get hasFailed;
+
+  /// Compresses `data[start:end]`, then does [operation], handing the output
+  /// bytes to [onOutput] (each list is newly allocated).
+  ///
+  /// If [onOutput] throws, the stream can't be continued: later calls throw a
+  /// [StateError].
+  void compress(
+    Uint8List data,
+    int start,
+    int end,
+    EncoderOperation operation,
+    void Function(Uint8List bytes) onOutput,
+  );
+}
+
+/// A stream encoder for [quality], as `BrotliEncoderCompressStream`: with
+/// [sizeHint], the expected size of the input, or 0 if unknown.
+StreamEncoder createStreamEncoder({required int quality, required int windowBits, int sizeHint = 0}) => quality < 2
+    ? FastEncoder(quality: quality, windowBits: windowBits)
+    : GeneralEncoder(quality: quality, windowBits: windowBits, sizeHint: sizeHint);
+
 /// Compresses a stream, at quality 0 or 1.
 ///
 /// Like the reference encoder, each call to [compress] compresses its input
 /// right away, in meta-blocks of at most `1 << windowBits` bytes, which
 /// don't refer to the input of previous calls.
-final class FastEncoder {
+final class FastEncoder implements StreamEncoder {
   FastEncoder({required this.quality, required this.windowBits})
     : assert(quality == 0 || quality == 1),
       assert(windowBits >= minWindowBits && windowBits <= maxWindowBits) {
     // The fast qualities use at least an 18-bit window in the stream header.
-    final (bytes, bits) = _encodeWindowBits(windowBits > 18 ? windowBits : 18);
+    final (bytes, bits) = encodeWindowBits(windowBits > 18 ? windowBits : 18);
 
     _lastBytes = bytes;
     _lastBytesBits = bits;
@@ -60,17 +89,13 @@ final class FastEncoder {
   var _isFinished = false;
   var _hasFailed = false;
 
-  /// Whether the stream was finished.
+  @override
   bool get isFinished => _isFinished;
 
-  /// Whether writing the output failed, which ends the stream.
+  @override
   bool get hasFailed => _hasFailed;
 
-  /// Compresses `data[start:end]`, then does [operation], handing the output
-  /// bytes to [onOutput] (each list is newly allocated).
-  ///
-  /// If [onOutput] throws, the stream can't be continued: later calls throw a
-  /// [StateError].
+  @override
   void compress(
     Uint8List data,
     int start,
@@ -214,7 +239,7 @@ final class FastEncoder {
 
 /// The stream header for a window of [windowBits] (`EncodeWindowBits`), as
 /// its bits and their number.
-(int, int) _encodeWindowBits(int windowBits) {
+(int, int) encodeWindowBits(int windowBits) {
   if (windowBits == 16) {
     return (0, 1);
   } else if (windowBits == 17) {
@@ -242,9 +267,11 @@ Uint8List encodeBytes(Uint8List data, int start, int end, {required int quality,
 
   final builder = BytesBuilder(copy: false);
 
-  FastEncoder(
+  // As `BrotliEncoderCompress`, which knows the size of the input.
+  createStreamEncoder(
     quality: quality,
     windowBits: windowBits,
+    sizeHint: length,
   ).compress(data, start, end, EncoderOperation.finish, builder.add);
 
   if (builder.length > maxCompressedSize(length)) {
