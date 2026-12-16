@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -96,9 +97,14 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
 /// When transforming a stream, the input is decoded as it's received:
 /// decompressed bytes are emitted, in chunks of at most 16 KiB, as soon as
 /// the compressed bytes they come from have arrived, including everything
-/// before a flush of the encoder. Only the bytes that the decoder may still
-/// need to read again are kept in memory, besides the sliding window of
-/// decompressed data (up to 16 MiB, as set by the encoder).
+/// before a flush of the encoder. The compressed input is not accumulated:
+/// besides the sliding window of decompressed data (up to 16 MiB, as set by
+/// the encoder), the decoder holds a few KiB of it, or up to about twice the
+/// largest chunk added.
+///
+/// Errors are reported as soon as they're found: the sink returned by
+/// [startChunkedConversion] throws a [BrotliException] from `add` or `close`,
+/// and a transformed stream emits it as an error event, then ends.
 final class BrotliDecoder extends Converter<List<int>, List<int>> {
   /// Creates a Brotli decoder.
   ///
@@ -166,8 +172,23 @@ final class _BrotliDecoderSink implements ByteConversionSink {
     }
 
     _isClosed = true;
-    _decoder.close();
-    _sink.close();
+
+    final sink = _sink;
+
+    if (sink is EventSink<List<int>>) {
+      // When transforming a stream, report the error and still end the
+      // stream: a `Stream.transform` doesn't close its output when closing
+      // the sink throws.
+      try {
+        _decoder.close();
+      } on BrotliException catch (error, stackTrace) {
+        sink.addError(error, stackTrace);
+      }
+    } else {
+      _decoder.close();
+    }
+
+    sink.close();
   }
 
   void _checkNotClosed() {

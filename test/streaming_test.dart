@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -268,10 +269,24 @@ void main() {
       );
     });
 
+    test('that ends too early ends decoded streams after the error', () async {
+      final input = assets['alice.br']!;
+      final errors = <Object>[];
+      final done = Completer<void>();
+
+      Stream<List<int>>.fromIterable([input.sublist(0, 1000)])
+          .transform(brotli.decoder)
+          .listen((_) {}, onError: errors.add, onDone: done.complete);
+
+      await done.future;
+
+      expect(errors, [isA<BrotliException>()]);
+    });
+
     test('that is invalid is rejected while decoding', () {
       final input = Uint8List.fromList(assets['alice.br']!);
-      // A corrupted window size.
-      input[0] = 0xFF;
+      // The window size code of a large window, which is not enabled.
+      input[0] = 0x11;
 
       final sink = brotli.decoder.startChunkedConversion(
         ChunkedConversionSink<List<int>>.withCallback((_) {}),
@@ -279,8 +294,80 @@ void main() {
 
       expect(
         () => sink.addSlice(input, 0, 10, false),
-        throwsA(isA<BrotliException>()),
+        throwsA(
+          isA<BrotliException>().having(
+            (e) => e.message,
+            'message',
+            contains('large window'),
+          ),
+        ),
       );
+    });
+
+    test('is ignored after an error', () {
+      final input = Uint8List.fromList(assets['alice.br']!);
+      input[0] = 0x11;
+
+      final errors = <Object>[];
+      final sink = brotli.decoder.startChunkedConversion(
+        ChunkedConversionSink<List<int>>.withCallback((_) {}),
+      );
+
+      try {
+        sink.addSlice(input, 0, 10, false);
+      } on BrotliException catch (error) {
+        errors.add(error);
+      }
+
+      sink
+        ..addSlice(input, 10, input.length, false)
+        ..close();
+
+      expect(errors, hasLength(1));
+    });
+
+    test('added from the output sink is rejected', () {
+      final input = assets['alice.br']!;
+      final output = BytesBuilder();
+      Object? error;
+      late ByteConversionSink loop;
+      loop = brotli.decoder.startChunkedConversion(
+        _CallbackSink((chunk) {
+          output.add(chunk);
+
+          try {
+            loop.add([0]);
+          } on StateError catch (e) {
+            error = e;
+          }
+        }),
+      );
+      loop.addSlice(input, 0, input.length, true);
+
+      expect(error, isA<StateError>());
+      // Decoding was not disturbed.
+      expect(output.takeBytes(), assets['alice.txt']);
+    });
+
+    test('added after close is rejected by StreamDecoder', () {
+      final input = assets['monkey.br']!;
+      final decoder = StreamDecoder((_) {})
+        ..add(input)
+        ..close();
+
+      expect(() => decoder.add([0]), throwsStateError);
+
+      // Closing again does nothing.
+      decoder.close();
+    });
+
+    test('that ends too early fails StreamDecoder for good', () {
+      final input = assets['alice.br']!;
+      final decoder = StreamDecoder((_) {})..add(input, 0, 1000);
+
+      expect(decoder.close, throwsA(isA<BrotliException>()));
+      expect(decoder.isDone, isFalse);
+      expect(() => decoder.add(input, 1000), throwsStateError);
     });
 
     test('gives the same result as decoding it at once', () {
@@ -381,4 +468,16 @@ final class _OutputSink implements Sink<List<int>> {
   void close() {
     isClosed = true;
   }
+}
+
+final class _CallbackSink implements Sink<List<int>> {
+  _CallbackSink(this._onData);
+
+  final void Function(List<int> data) _onData;
+
+  @override
+  void add(List<int> data) => _onData(data);
+
+  @override
+  void close() {}
 }

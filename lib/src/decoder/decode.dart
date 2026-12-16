@@ -785,7 +785,9 @@ void _readNextMetablockHeader(State s) {
     _jumpToByteBoundary(s);
     s.runningState = s.isMetadata != 0 ? _readMetadata : _copyUncompressed;
   } else {
-    s.runningState = _compressedBlockStart;
+    s
+      ..runningState = _compressedBlockStart
+      ..headerStep = _readContextMaps;
   }
 
   // Don't size the ring buffer from a length read past the input.
@@ -873,7 +875,65 @@ void _calculateDistanceLut(State s, int alphabetSizeLimit) {
   }
 }
 
+// Steps of `_readMetablockHuffmanCodesAndContextMaps`, in `State.headerStep`.
+const _readContextMaps = 0;
+const _readLiteralTrees = 1;
+const _readCommandTrees = 2;
+const _readDistanceTrees = 3;
+const _headerRead = 4;
+
 void _readMetablockHuffmanCodesAndContextMaps(State s) {
+  // Each Huffman tree of the tree groups is a checkpoint: when streaming, the
+  // trees already read are not read again if the input runs out, so a header
+  // received in small chunks is not parsed again from its start every time.
+  if (s.headerStep == _readContextMaps) {
+    _readContextMapsAndAllocateTreeGroups(s);
+    s
+      ..headerStep = _readLiteralTrees
+      ..treeIndex = 0;
+  }
+
+  if (s.headerStep == _readLiteralTrees) {
+    _readHuffmanTreeGroup(s, s.literalTreeGroup, 256, 256);
+    s
+      ..headerStep = _readCommandTrees
+      ..treeIndex = 0;
+  }
+
+  if (s.headerStep == _readCommandTrees) {
+    _readHuffmanTreeGroup(s, s.commandTreeGroup, 704, 704);
+    s
+      ..headerStep = _readDistanceTrees
+      ..treeIndex = 0;
+  }
+
+  if (s.headerStep == _readDistanceTrees) {
+    _readHuffmanTreeGroup(
+      s,
+      s.distanceTreeGroup,
+      s.distanceAlphabetSizeMax,
+      s.distanceAlphabetSizeLimit,
+    );
+    s.headerStep = _headerRead;
+  }
+
+  _calculateDistanceLut(s, s.distanceAlphabetSizeLimit);
+
+  s.contextMapSlice = 0;
+  s.distContextMapSlice = 0;
+  s.contextLookupOffset1 = s.contextModes[0] * 512;
+  s.contextLookupOffset2 = s.contextLookupOffset1 + 256;
+  s.literalTreeIdx = 0;
+  s.commandTreeIdx = 0;
+  s.rings[4] = 1;
+  s.rings[5] = 0;
+  s.rings[6] = 1;
+  s.rings[7] = 0;
+  s.rings[8] = 1;
+  s.rings[9] = 0;
+}
+
+void _readContextMapsAndAllocateTreeGroups(State s) {
   s.numLiteralBlockTypes = _decodeVarLenUnsignedByte(s) + 1;
   s.literalBlockLength = _readMetablockPartition(s, 0, s.numLiteralBlockTypes);
   s.numCommandBlockTypes = _decodeVarLenUnsignedByte(s) + 1;
@@ -927,13 +987,8 @@ void _readMetablockHuffmanCodesAndContextMaps(State s) {
     s.distContextMap,
     s,
   );
-  s.literalTreeGroup = _decodeHuffmanTreeGroup(256, 256, numLiteralTrees, s);
-  s.commandTreeGroup = _decodeHuffmanTreeGroup(
-    704,
-    704,
-    s.numCommandBlockTypes,
-    s,
-  );
+  s.literalTreeGroup = _allocateHuffmanTreeGroup(256, numLiteralTrees);
+  s.commandTreeGroup = _allocateHuffmanTreeGroup(704, s.numCommandBlockTypes);
 
   var distanceAlphabetSizeMax = _calculateDistanceAlphabetSize(
     s.distancePostfixBits,
@@ -956,27 +1011,13 @@ void _readMetablockHuffmanCodesAndContextMaps(State s) {
     );
   }
 
-  s.distanceTreeGroup = _decodeHuffmanTreeGroup(
-    distanceAlphabetSizeMax,
-    distanceAlphabetSizeLimit,
-    numDistTrees,
-    s,
-  );
-
-  _calculateDistanceLut(s, distanceAlphabetSizeLimit);
-
-  s.contextMapSlice = 0;
-  s.distContextMapSlice = 0;
-  s.contextLookupOffset1 = s.contextModes[0] * 512;
-  s.contextLookupOffset2 = s.contextLookupOffset1 + 256;
-  s.literalTreeIdx = 0;
-  s.commandTreeIdx = 0;
-  s.rings[4] = 1;
-  s.rings[5] = 0;
-  s.rings[6] = 1;
-  s.rings[7] = 0;
-  s.rings[8] = 1;
-  s.rings[9] = 0;
+  s
+    ..distanceAlphabetSizeMax = distanceAlphabetSizeMax
+    ..distanceAlphabetSizeLimit = distanceAlphabetSizeLimit
+    ..distanceTreeGroup = _allocateHuffmanTreeGroup(
+      distanceAlphabetSizeLimit,
+      numDistTrees,
+    );
 }
 
 void _copyUncompressedData(State s) {
@@ -1047,22 +1088,47 @@ int _writeRingBuffer(State s) {
   }
 }
 
-Int32List _decodeHuffmanTreeGroup(
-  int alphabetSizeMax,
-  int alphabetSizeLimit,
-  int n,
-  State s,
-) {
+/// A group of [n] Huffman trees: their offsets, then their tables.
+Int32List _allocateHuffmanTreeGroup(int alphabetSizeLimit, int n) {
   final maxTableSize = _maxHuffmanTableSize[(alphabetSizeLimit + 31) >> 5];
   final group = Int32List(n + n * maxTableSize);
-  var next = n;
 
-  for (var i = 0; i < n; i++) {
-    group[i] = next;
-    next += _readHuffmanCode(alphabetSizeMax, alphabetSizeLimit, group, i, s);
+  // The first table starts after the offsets.
+  if (n > 0) {
+    group[0] = n;
   }
 
   return group;
+}
+
+/// Reads the trees of [group] from `State.treeIndex` on.
+void _readHuffmanTreeGroup(
+  State s,
+  Int32List group,
+  int alphabetSizeMax,
+  int alphabetSizeLimit,
+) {
+  // Offsets come first, one per tree, and the first one is never 0.
+  final n = group[0];
+
+  while (s.treeIndex < n) {
+    _saveCheckpoint(s);
+
+    final i = s.treeIndex;
+    final size = _readHuffmanCode(
+      alphabetSizeMax,
+      alphabetSizeLimit,
+      group,
+      i,
+      s,
+    );
+
+    if (i + 1 < n) {
+      group[i + 1] = group[i] + size;
+    }
+
+    s.treeIndex = i + 1;
+  }
 }
 
 int _calculateFence(State s) {
@@ -1911,7 +1977,9 @@ void _saveSnapshot(State s) {
   snapshot[22] = s.copyLength;
   snapshot[23] = s.expectedTotalSize;
   snapshot[24] = s.isLargeWindow;
-  snapshot.setRange(25, 35, s.rings);
+  snapshot[25] = s.headerStep;
+  snapshot[26] = s.treeIndex;
+  snapshot.setRange(27, 37, s.rings);
 }
 
 void _restoreSnapshot(State s) {
@@ -1942,7 +2010,9 @@ void _restoreSnapshot(State s) {
   s.copyLength = snapshot[22];
   s.expectedTotalSize = snapshot[23];
   s.isLargeWindow = snapshot[24];
-  s.rings.setRange(0, 10, snapshot, 25);
+  s.headerStep = snapshot[25];
+  s.treeIndex = snapshot[26];
+  s.rings.setRange(0, 10, snapshot, 27);
 
   _seek(s, s.snapshotBits);
 }
@@ -2195,6 +2265,7 @@ final class StreamDecoder {
   var _emitted = 0;
   var _isDone = false;
   var _hasFailed = false;
+  var _isDecoding = false;
 
   /// Whether the end of the compressed stream was decoded.
   ///
@@ -2208,8 +2279,12 @@ final class StreamDecoder {
   ///
   /// Throws a [BrotliException] if the input is not valid Brotli data. Input
   /// added after that is ignored.
+  ///
+  /// Throws a [StateError] if called after [close], or from the `onChunk`
+  /// callback.
   void add(List<int> data, [int start = 0, int? end]) {
     end = RangeError.checkValidRange(start, end, data.length);
+    _checkCanAdd();
 
     if (_isDone || _hasFailed) {
       return;
@@ -2222,13 +2297,22 @@ final class StreamDecoder {
   /// Signals the end of the input, and decodes the rest of it.
   ///
   /// Throws a [BrotliException] if the input is not valid Brotli data, or
-  /// ends before the end of the compressed stream.
+  /// ends before the end of the compressed stream. Closing again does
+  /// nothing.
+  ///
+  /// Throws a [StateError] if called from the `onChunk` callback.
   void close() {
+    if (_isDecoding) {
+      throw StateError('Cannot close the decoder while it emits output');
+    }
+
     if (_input.closed) {
       return;
     }
 
     _input.closed = true;
+    // It can't stop for more input anymore: no need to save checkpoints.
+    _s.isStreaming = 0;
 
     if (_isDone || _hasFailed) {
       return;
@@ -2237,12 +2321,25 @@ final class StreamDecoder {
     _decode();
 
     if (!_isDone) {
+      _hasFailed = true;
       throw const BrotliException('Truncated input');
+    }
+  }
+
+  void _checkCanAdd() {
+    if (_isDecoding) {
+      throw StateError('Cannot add input to the decoder while it emits output');
+    }
+
+    if (_input.closed) {
+      throw StateError('Cannot add input to a closed decoder');
     }
   }
 
   void _decode() {
     final s = _s;
+
+    _isDecoding = true;
 
     try {
       if (s.isCareful != 0) {
@@ -2283,6 +2380,8 @@ final class StreamDecoder {
     } catch (_) {
       _hasFailed = true;
       rethrow;
+    } finally {
+      _isDecoding = false;
     }
   }
 

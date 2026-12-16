@@ -93,8 +93,14 @@ final class State {
   int halfWaterline = 0;
   int isStreaming = 0;
   int isCareful = 0;
-  final Int32List snapshot = Int32List(35);
+  final Int32List snapshot = Int32List(37);
   int snapshotBits = 0;
+
+  // Progress through the Huffman trees of a meta-block header.
+  int headerStep = 0;
+  int treeIndex = 0;
+  int distanceAlphabetSizeMax = 0;
+  int distanceAlphabetSizeLimit = 0;
 
   State() {
     rings[0] = 16;
