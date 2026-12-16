@@ -26,7 +26,34 @@ double fastLog2(int v) {
     return _log2Table[v];
   }
 
-  return math.log(v) / math.ln2;
+  return _log2(v);
+}
+
+/// log2(v), for 0 < v < 2^31 (counts of block symbols), as close as possible
+/// to C's `log2`.
+///
+/// Dart has no `log2`, and `log(v) / ln2` differs from it for about a quarter
+/// of the integers. Taking the exponent apart, and the logarithm of a mantissa
+/// around 1, makes powers of two exact and leaves a difference of 1 ulp for
+/// about 0.5% of them. That only matters for a decision that compares a sum
+/// of such logarithms with a value it is within 1e-12 of, which the C
+/// libraries themselves don't agree on, as their `log2` differ too.
+double _log2(int v) {
+  var exponent = log2FloorNonZero(v);
+  final power = 1 << exponent;
+
+  if (v == power) {
+    return exponent.toDouble();
+  }
+
+  var mantissa = v / power;
+
+  if (mantissa > math.sqrt2) {
+    mantissa /= 2;
+    exponent++;
+  }
+
+  return exponent + math.log(mantissa) / math.ln2;
 }
 
 /// The number of bits needed to code the symbols counted in `population`

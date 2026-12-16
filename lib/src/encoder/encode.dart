@@ -53,13 +53,24 @@ final class FastEncoder {
   var _lastBytes = 0;
   var _lastBytesBits = 0;
 
+  /// The output of the current block. It's reused, as in C, since it's
+  /// twice as large as a block.
+  var _storage = Uint8List(0);
+
   var _isFinished = false;
+  var _hasFailed = false;
 
   /// Whether the stream was finished.
   bool get isFinished => _isFinished;
 
+  /// Whether writing the output failed, which ends the stream.
+  bool get hasFailed => _hasFailed;
+
   /// Compresses `data[start:end]`, then does [operation], handing the output
   /// bytes to [onOutput] (each list is newly allocated).
+  ///
+  /// If [onOutput] throws, the stream can't be continued: later calls throw a
+  /// [StateError].
   void compress(
     Uint8List data,
     int start,
@@ -71,6 +82,25 @@ final class FastEncoder {
       throw StateError('The stream is already finished');
     }
 
+    if (_hasFailed) {
+      throw StateError('The stream failed: its output could not be written');
+    }
+
+    try {
+      _compress(data, start, end, operation, onOutput);
+    } catch (_) {
+      _hasFailed = true;
+      rethrow;
+    }
+  }
+
+  void _compress(
+    Uint8List data,
+    int start,
+    int end,
+    EncoderOperation operation,
+    void Function(Uint8List bytes) onOutput,
+  ) {
     final blockSizeLimit = 1 << windowBits;
     var next = start;
     var available = end - start;
@@ -86,7 +116,7 @@ final class FastEncoder {
         return;
       }
 
-      final storage = Uint8List(2 * blockSize + 503 + 8);
+      final storage = _storageFor(blockSize);
       final writer = BitWriter(storage, _lastBytesBits);
 
       storage[0] = _lastBytes & 0xFF;
@@ -105,12 +135,12 @@ final class FastEncoder {
 
       final outBytes = writer.position >> 3;
 
-      if (outBytes > 0) {
-        onOutput(Uint8List.sublistView(storage, 0, outBytes));
-      }
-
       _lastBytes = writer.partialByte;
       _lastBytesBits = writer.position & 7;
+
+      if (outBytes > 0) {
+        onOutput(storage.sublist(0, outBytes));
+      }
 
       if (forceFlush) {
         _injectBytePaddingBlock(onOutput);
@@ -122,6 +152,18 @@ final class FastEncoder {
         return;
       }
     }
+  }
+
+  /// A buffer for the output of a block of [blockSize] bytes, which is at most
+  /// `2 * blockSize + 503` bytes (plus 8 for [BitWriter]).
+  Uint8List _storageFor(int blockSize) {
+    final size = 2 * blockSize + 503 + 8;
+
+    if (_storage.length < size) {
+      _storage = Uint8List(size);
+    }
+
+    return _storage;
   }
 
   /// Ends the output at a byte boundary with an empty metadata meta-block, if

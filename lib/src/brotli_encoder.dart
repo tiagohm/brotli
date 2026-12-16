@@ -167,6 +167,10 @@ final class BrotliEncoderSink implements ByteConversionSink {
 
   /// Compresses the buffered input, ends the stream, and closes the output
   /// sink. Closing again does nothing.
+  ///
+  /// If the output sink threw while compressing, the stream is incomplete:
+  /// [add] and [flush] then throw a [StateError], and [close] only closes the
+  /// output sink.
   @override
   void close() {
     if (_isClosed) {
@@ -174,7 +178,12 @@ final class BrotliEncoderSink implements ByteConversionSink {
     }
 
     _isClosed = true;
-    _compress(_buffer, 0, _buffered, EncoderOperation.finish);
+
+    // After a failure of the output sink, the stream can't be ended.
+    if (!_encoder.hasFailed) {
+      _compress(_buffer, 0, _buffered, EncoderOperation.finish);
+    }
+
     _buffered = 0;
     _buffer = Uint8List(0);
     _sink.close();
@@ -205,6 +214,10 @@ final class BrotliEncoderSink implements ByteConversionSink {
   void _checkNotClosed() {
     if (_isClosed) {
       throw StateError('Cannot add data to a closed sink');
+    }
+
+    if (_encoder.hasFailed) {
+      throw StateError('Cannot add data after the output sink failed');
     }
   }
 }

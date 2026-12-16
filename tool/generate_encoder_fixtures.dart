@@ -1,6 +1,6 @@
 // Generates the fixtures of `test/encoder_test.dart` in `test/assets/encoded`:
 // the outputs of the reference C encoder, which the Dart one must match byte
-// for byte.
+// for byte. They are listed in `test/support/encoder_fixtures.dart`.
 //
 // It loads `libbrotlienc` through FFI. Git for Windows ships one, for
 // instance; on Linux and macOS, it's in the `brotli` package of most
@@ -16,17 +16,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
-/// `test/assets/<name>.txt`, compressed at these (quality, window bits).
-const _fixtures = {
-  'alice': [(0, 22), (1, 22), (0, 10), (1, 10), (1, 18)],
-  'mussum_ipsum': [(0, 22), (1, 22)],
-  'random': [(0, 22), (1, 16), (0, 10)],
-  'x': [(0, 22), (1, 22)],
-  'ukkonooa': [(0, 22), (1, 22)],
-  'unicode': [(0, 16), (1, 16)],
-  '16k_plus_one': [(0, 22), (1, 22)],
-  'world192': [(0, 22)],
-};
+import '../test/support/encoder_fixtures.dart';
 
 const _flushOperation = 1;
 const _finishOperation = 2;
@@ -48,7 +38,7 @@ void main(List<String> args) {
 
   print('libbrotlienc ${c.version}');
 
-  for (final MapEntry(key: name, value: configs) in _fixtures.entries) {
+  for (final MapEntry(key: name, value: configs) in oneShotFixtures.entries) {
     final input = File('test/assets/$name.txt').readAsBytesSync();
 
     for (final (quality, windowBits) in configs) {
@@ -58,12 +48,12 @@ void main(List<String> args) {
 
   // A run of zeros, long enough for several meta-blocks at quality 0.
   for (final quality in [0, 1]) {
-    write('zeros.q$quality.w22.br', c.compress(Uint8List(300000), quality, 22));
+    write('zeros.q$quality.w22.br', c.compress(Uint8List(zerosLength), quality, 22));
   }
 
-  // alice.txt, flushed after 1000, 5000 and 70000 bytes, then finished.
+  // alice.txt, flushed after each of `flushOffsets`, then finished.
   final alice = File('test/assets/alice.txt').readAsBytesSync();
-  final cuts = [0, 1000, 5000, 70000, alice.length];
+  final cuts = [0, ...flushOffsets, alice.length];
 
   for (final quality in [0, 1]) {
     write(
