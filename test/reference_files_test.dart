@@ -125,6 +125,30 @@ void main() {
     });
   });
 
+  // Compressed with the smallest window (1 KiB), so the decoder wraps around
+  // its ring buffer hundreds of times, also in the middle of dictionary words,
+  // copies and literal runs.
+  group('small window', () {
+    const qualities = [11, 5];
+    late Map<String, Uint8List> assets;
+
+    setUpAll(() async {
+      assets = await loadAssets([
+        'alice.txt',
+        for (final quality in qualities) 'alice.window10.q$quality.br',
+      ]);
+    });
+
+    for (final quality in qualities) {
+      test('quality $quality', () {
+        expect(
+          brotli.decode(assets['alice.window10.q$quality.br']!),
+          assets['alice.txt'],
+        );
+      });
+    }
+  });
+
   // Compressed with `--large_window`, at quality 11 (30-bit window) and
   // quality 5 (25-bit window).
   group('large window', () {

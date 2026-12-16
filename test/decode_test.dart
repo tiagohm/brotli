@@ -100,6 +100,23 @@ void main() {
 
     // The stream copies the last 22 bytes of the dictionary, so a longer
     // dictionary makes the copy start past its first byte.
+    test('can be larger than 256 bytes', () {
+      // Bigger dictionaries are split in more than 256 blocks to be looked up.
+      final codec = BrotliCodec(
+        compoundDictionary: ascii.encode('${'-' * 5000}Kot lomom kolol slona!'),
+      );
+
+      expect(codec.decodeToString(input), 'Kot lomom kolol slona!');
+    });
+
+    test('can be any List<int>', () {
+      final codec = BrotliCodec(
+        compoundDictionary: 'Kot lomom kolol slona!'.codeUnits,
+      );
+
+      expect(codec.decodeToString(input), 'Kot lomom kolol slona!');
+    });
+
     test('is copied from the right offset', () {
       final codec = BrotliCodec(
         compoundDictionary: ascii.encode(
@@ -133,6 +150,37 @@ void main() {
 
         expect(() => codec.decode(data), throwsA(isA<BrotliException>()));
       });
+    });
+  });
+
+  // A large window header is 0x11 (whose bit 7 is reserved), followed by the
+  // window size on 6 bits, which must be within 10..30.
+  group('large window header', () {
+    const codec = BrotliCodec(largeWindow: true);
+    final invalidWindowBits = throwsA(
+      isA<BrotliException>().having(
+        (e) => e.message,
+        'message',
+        "Invalid 'windowBits' code",
+      ),
+    );
+
+    test('rejects the reserved bit', () {
+      expect(() => codec.decode(const [0x91, 0x10, 0x00]), invalidWindowBits);
+    });
+
+    test('rejects windows that are too small', () {
+      expect(() => codec.decode(const [0x11, 0x09, 0x00]), invalidWindowBits);
+    });
+
+    test('rejects windows that are too large', () {
+      expect(() => codec.decode(const [0x11, 0x1f, 0x00]), invalidWindowBits);
+    });
+
+    test('accepts the smallest and largest windows', () {
+      // A window of 10 and 30 bits, then an empty last meta-block.
+      expect(codec.decode(const [0x11, 0xca]), isEmpty);
+      expect(codec.decode(const [0x11, 0xde]), isEmpty);
     });
   });
 }
