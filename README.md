@@ -11,6 +11,7 @@ compressed data.
   (mobile and desktop), and the web, compiled to JavaScript or WebAssembly.
 - **Standard `dart:convert` API**: a `Codec` and a `Converter` that plug into
   streams and other codecs.
+- **Streaming**: decodes the input as it arrives, with little memory.
 - **Compound dictionaries**: decodes data compressed with a custom dictionary.
 - **Large windows**: optionally decodes streams created with
   `brotli --large_window`.
@@ -79,8 +80,12 @@ Future<void> main() async {
 }
 ```
 
-The decoder waits for the whole compressed input before decoding it, then emits
-the output in chunks.
+The input is decoded as it arrives: decompressed bytes are emitted as soon as
+the compressed bytes they come from are received, including everything written
+before each flush of the encoder, so it also suits long-lived streams such as
+server-sent events. The compressed input is not accumulated in memory: only the
+sliding window of decompressed data is (at most 16 MiB, as chosen by the
+encoder).
 
 ### Compound dictionaries
 

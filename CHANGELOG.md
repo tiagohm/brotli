@@ -1,3 +1,15 @@
+## 1.1.0
+
+### Features
+
+- Streams are now decoded as their input arrives. Before, the chunked
+  conversion sink (used by `brotli.decoder.bind`, `Stream.transform` and
+  `decodeStream`) collected the whole compressed input and only decoded it when
+  closed. Now decompressed bytes are emitted as soon as the compressed bytes
+  they come from are received, including everything written before each flush
+  of the encoder, and the compressed input is no longer kept in memory.
+  Decoding with `brotli.decode` is unchanged.
+
 ## 1.0.0
 
 > [!NOTE]

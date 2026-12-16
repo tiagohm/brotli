@@ -25,6 +25,7 @@ const _closed = 11;
 const _initWrite = 12;
 const _write = 13;
 const _copyCompoundDictionary = 14;
+const _readDistance = 15;
 
 const _maxHuffmanTableSize = [
   256, 402, 436, 468, 500, 534, 566, 598, //
@@ -200,10 +201,12 @@ void _initState(State s, InputStream input) {
   s.distExtraBits = Int8List(maxDistanceAlphabetLimit);
   s.distOffset = Int32List(maxDistanceAlphabetLimit);
   s.input = input;
+  s.isStreaming = input.closed ? 0 : 1;
 
   _initBitReader(s);
 
   s.runningState = _initialized;
+  _saveCheckpoint(s);
 }
 
 void _close(State s) {
@@ -785,6 +788,9 @@ void _readNextMetablockHeader(State s) {
     s.runningState = _compressedBlockStart;
   }
 
+  // Don't size the ring buffer from a length read past the input.
+  _verify(s);
+
   if (s.isMetadata != 0) {
     return;
   }
@@ -894,7 +900,7 @@ void _readMetablockHuffmanCodesAndContextMaps(State s) {
       s.contextModes[i] = _readFewBits(s, 2);
     }
 
-    if (s.halfOffset > _halfWaterline) {
+    if (s.halfOffset > s.halfWaterline) {
       _doReadMoreInput(s);
     }
   }
@@ -982,7 +988,18 @@ void _copyUncompressedData(State s) {
     return;
   }
 
-  final chunkLength = min(s.ringBufferSize - s.pos, s.metaBlockLength);
+  var chunkLength = min(s.ringBufferSize - s.pos, s.metaBlockLength);
+
+  if (!s.input!.closed) {
+    // Copy what has been received so far.
+    final available = _availableBytes(s);
+
+    if (available == 0) {
+      _suspend(s);
+    }
+
+    chunkLength = min(chunkLength, available);
+  }
 
   _copyBytes(s, ringBuffer, s.pos, chunkLength);
 
@@ -992,6 +1009,11 @@ void _copyUncompressedData(State s) {
   if (s.pos == s.ringBufferSize) {
     s.nextRunningState = _copyUncompressed;
     s.runningState = _initWrite;
+    return;
+  }
+
+  if (s.metaBlockLength > 0) {
+    // Wait for the rest of the meta-block.
     return;
   }
 
@@ -1090,12 +1112,14 @@ void _decompress(State s) {
           throw const BrotliException('Invalid metablock length');
         }
 
+        _saveCheckpoint(s);
         _readNextMetablockHeader(s);
         fence = _calculateFence(s);
         ringBufferMask = s.ringBufferSize - 1;
         ringBuffer = s.ringBuffer;
         continue;
       case _compressedBlockStart:
+        _saveCheckpoint(s);
         _readMetablockHuffmanCodesAndContextMaps(s);
         s.runningState = _mainLoop;
         continue;
@@ -1105,9 +1129,7 @@ void _decompress(State s) {
           continue;
         }
 
-        if (s.halfOffset > _halfWaterline) {
-          _doReadMoreInput(s);
-        }
+        _checkpoint(s);
 
         if (s.commandBlockLength == 0) {
           _decodeCommandBlockSwitch(s);
@@ -1150,7 +1172,7 @@ void _decompress(State s) {
       case _insertLoop:
         if (s.trivialLiteralContext != 0) {
           while (s.j < s.insertLength) {
-            _readMoreInput(s);
+            _checkpoint(s);
 
             if (s.literalBlockLength == 0) {
               _decodeLiteralBlockSwitch(s);
@@ -1170,6 +1192,7 @@ void _decompress(State s) {
             s.j++;
 
             if (s.pos >= fence) {
+              _verify(s);
               s.nextRunningState = _insertLoop;
               s.runningState = _initWrite;
               break;
@@ -1180,7 +1203,7 @@ void _decompress(State s) {
           var prevByte2 = ringBuffer[(s.pos - 2) & ringBufferMask] & 0xFF;
 
           while (s.j < s.insertLength) {
-            _readMoreInput(s);
+            _checkpoint(s);
 
             if (s.literalBlockLength == 0) {
               _decodeLiteralBlockSwitch(s);
@@ -1203,6 +1226,7 @@ void _decompress(State s) {
             s.j++;
 
             if (s.pos >= fence) {
+              _verify(s);
               s.nextRunningState = _insertLoop;
               s.runningState = _initWrite;
               break;
@@ -1214,6 +1238,9 @@ void _decompress(State s) {
           continue;
         }
 
+        // The command, or the last literal, must be within the input.
+        _verify(s);
+
         s.metaBlockLength -= s.insertLength;
 
         if (s.metaBlockLength <= 0) {
@@ -1221,12 +1248,15 @@ void _decompress(State s) {
           continue;
         }
 
+        s.runningState = _readDistance;
+        continue;
+      case _readDistance:
         var distanceCode = s.distanceCode;
 
         if (distanceCode < 0) {
           s.distance = s.rings[s.distRbIdx];
         } else {
-          _readMoreInput(s);
+          _checkpoint(s);
 
           if (s.distanceBlockLength == 0) {
             _decodeDistanceBlockSwitch(s);
@@ -1264,6 +1294,8 @@ void _decompress(State s) {
             s.distance =
                 s.distOffset[distanceCode] + (bits << s.distancePostfixBits);
           }
+
+          _verify(s);
         }
 
         if (s.maxDistance != s.maxBackwardDistance &&
@@ -1350,7 +1382,7 @@ void _decompress(State s) {
         continue;
       case _readMetadata:
         while (s.metaBlockLength > 0) {
-          _readMoreInput(s);
+          _checkpoint(s);
 
           _fillBitWindow(s);
 
@@ -1361,6 +1393,7 @@ void _decompress(State s) {
         s.runningState = _blockStart;
         continue;
       case _copyUncompressed:
+        _saveCheckpoint(s);
         _copyUncompressedData(s);
         continue;
       case _initWrite:
@@ -1397,6 +1430,8 @@ void _decompress(State s) {
         }
 
         s.runningState = s.nextRunningState;
+        // Never go back past output that was written.
+        _saveCheckpoint(s);
         continue;
       default:
         throw BrotliException('Unexpected state: ${s.runningState}');
@@ -1409,6 +1444,7 @@ void _decompress(State s) {
     }
 
     _jumpToByteBoundary(s);
+    _verify(s);
     // Unlike the reference Java decoder, bytes after the end of the stream
     // are ignored, as the reference C decoder and browsers do. Java only
     // rejected them when the end of the input was already buffered, so it
@@ -1710,12 +1746,19 @@ int _buildHuffmanTable(
 }
 
 void _readMoreInput(State s) {
-  if (s.halfOffset > _halfWaterline) {
+  if (s.halfOffset > s.halfWaterline) {
     _doReadMoreInput(s);
   }
 }
 
 void _doReadMoreInput(State s) {
+  if (s.isCareful != 0) {
+    // Streaming, with the rest of the input not received yet: nothing to read
+    // until the decoder is resumed.
+    _verify(s);
+    return;
+  }
+
   if (s.endOfStreamReached != 0) {
     if (_halfAvailable(s) >= -2) {
       return;
@@ -1724,6 +1767,7 @@ void _doReadMoreInput(State s) {
     throw const BrotliException('Truncated input');
   }
 
+  final input = s.input!;
   final readOffset = s.halfOffset << _logHalfSize;
   var bytesInBuffer = _capacity - readOffset;
   // Move unused bytes to the head of the buffer.
@@ -1732,19 +1776,191 @@ void _doReadMoreInput(State s) {
 
   while (bytesInBuffer < _capacity) {
     final spaceLeft = _capacity - bytesInBuffer;
-    final len = _readInput(s.input, s.byteBuffer, bytesInBuffer, spaceLeft);
+    final len = input.read(s.byteBuffer, bytesInBuffer, spaceLeft);
 
     if (len <= 0) {
-      s.endOfStreamReached = 1;
+      if (input.closed) {
+        s.endOfStreamReached = 1;
+      } else {
+        // Check from where less than `_safeguard` bytes are left. Not a
+        // shift of a negative number: on JavaScript, its result is unsigned.
+        s
+          ..isCareful = 1
+          ..halfWaterline = bytesInBuffer > _safeguard
+              ? (bytesInBuffer - _safeguard) >> _logHalfSize
+              : -1;
+      }
+
       s.tailBytes = bytesInBuffer;
-      bytesInBuffer += _halfSize - 1;
-      break;
+      _bytesToNibbles(s, bytesInBuffer + _halfSize - 1);
+      return;
     }
 
     bytesInBuffer += len;
   }
 
+  s.tailBytes = bytesInBuffer;
   _bytesToNibbles(s, bytesInBuffer);
+}
+
+// Streaming.
+//
+// When the input is not closed, decoding stops where it runs out of input,
+// and resumes when more is added. The bit reader can't tell where the
+// received input ends while reading, so the decoder saves its state at
+// "checkpoints" from which it can resume, and verifies that it didn't read
+// past the input before any effect that can't be undone (as writing output).
+// If it did, it goes back to the last checkpoint and waits for more input.
+// The reference C decoder does the same for commands, and keeps partial
+// progress in sub-states elsewhere.
+//
+// While the bit reader holds all the input that the decoder can read before
+// the next check, nothing is verified nor saved, except at the start of
+// meta-block headers and when the buffer is refilled.
+
+/// Thrown to stop decoding until more input is added.
+final class _NeedsMoreInput implements Exception {
+  const _NeedsMoreInput();
+}
+
+/// A point from which decoding can resume, in the hot loops.
+void _checkpoint(State s) {
+  if (s.halfOffset > s.halfWaterline) {
+    _doCheckpoint(s);
+  }
+}
+
+void _doCheckpoint(State s) {
+  if (s.isStreaming != 0) {
+    _saveCheckpoint(s);
+
+    if (s.isCareful != 0) {
+      return;
+    }
+  }
+
+  _doReadMoreInput(s);
+}
+
+/// A point from which decoding can resume.
+void _saveCheckpoint(State s) {
+  if (s.isStreaming == 0) {
+    return;
+  }
+
+  _verify(s);
+  _saveSnapshot(s);
+}
+
+/// Goes back to the last checkpoint if the decoder read past the input.
+void _verify(State s) {
+  if (s.isCareful != 0 && _unreadBits(s) < 0) {
+    _suspend(s);
+  }
+}
+
+/// Goes back to the last checkpoint and stops decoding until more input is
+/// added.
+Never _suspend(State s) {
+  _restoreSnapshot(s);
+  throw const _NeedsMoreInput();
+}
+
+/// Number of received bits that were not read yet by the bit reader, which is
+/// negative if it read past them.
+int _unreadBits(State s) =>
+    (s.tailBytes - (s.halfOffset << _logHalfSize)) * 8 +
+    (_bitness - s.bitOffset);
+
+/// Number of received bytes that were not read yet, when reading whole bytes.
+int _availableBytes(State s) => _unreadBits(s) ~/ 8 + s.input!.pending;
+
+/// Position, in bits from the start of the input, of the next bit to read.
+// Multiplications instead of shifts: on JavaScript, shifts are 32-bit only.
+int _bitPosition(State s) => s.input!.position * 8 - _unreadBits(s);
+
+void _saveSnapshot(State s) {
+  final bits = _bitPosition(s);
+  final snapshot = s.snapshot;
+
+  s.snapshotBits = bits;
+  s.input!.keepFrom = bits ~/ 8;
+
+  snapshot[0] = s.runningState;
+  snapshot[1] = s.nextRunningState;
+  snapshot[2] = s.metaBlockLength;
+  snapshot[3] = s.inputEnd;
+  snapshot[4] = s.isUncompressed;
+  snapshot[5] = s.isMetadata;
+  snapshot[6] = s.literalBlockLength;
+  snapshot[7] = s.commandBlockLength;
+  snapshot[8] = s.distanceBlockLength;
+  snapshot[9] = s.pos;
+  snapshot[10] = s.maxDistance;
+  snapshot[11] = s.distRbIdx;
+  snapshot[12] = s.literalTreeIdx;
+  snapshot[13] = s.commandTreeIdx;
+  snapshot[14] = s.j;
+  snapshot[15] = s.insertLength;
+  snapshot[16] = s.contextMapSlice;
+  snapshot[17] = s.distContextMapSlice;
+  snapshot[18] = s.contextLookupOffset1;
+  snapshot[19] = s.contextLookupOffset2;
+  snapshot[20] = s.distanceCode;
+  snapshot[21] = s.distance;
+  snapshot[22] = s.copyLength;
+  snapshot[23] = s.expectedTotalSize;
+  snapshot[24] = s.isLargeWindow;
+  snapshot.setRange(25, 35, s.rings);
+}
+
+void _restoreSnapshot(State s) {
+  final snapshot = s.snapshot;
+
+  s.runningState = snapshot[0];
+  s.nextRunningState = snapshot[1];
+  s.metaBlockLength = snapshot[2];
+  s.inputEnd = snapshot[3];
+  s.isUncompressed = snapshot[4];
+  s.isMetadata = snapshot[5];
+  s.literalBlockLength = snapshot[6];
+  s.commandBlockLength = snapshot[7];
+  s.distanceBlockLength = snapshot[8];
+  s.pos = snapshot[9];
+  s.maxDistance = snapshot[10];
+  s.distRbIdx = snapshot[11];
+  s.literalTreeIdx = snapshot[12];
+  s.commandTreeIdx = snapshot[13];
+  s.j = snapshot[14];
+  s.insertLength = snapshot[15];
+  s.contextMapSlice = snapshot[16];
+  s.distContextMapSlice = snapshot[17];
+  s.contextLookupOffset1 = snapshot[18];
+  s.contextLookupOffset2 = snapshot[19];
+  s.distanceCode = snapshot[20];
+  s.distance = snapshot[21];
+  s.copyLength = snapshot[22];
+  s.expectedTotalSize = snapshot[23];
+  s.isLargeWindow = snapshot[24];
+  s.rings.setRange(0, 10, snapshot, 25);
+
+  _seek(s, s.snapshotBits);
+}
+
+/// Restarts the bit reader at [bitPosition], reading the input again.
+void _seek(State s, int bitPosition) {
+  s.input!.position = bitPosition ~/ 8;
+  s.accumulator = 0;
+  s.bitOffset = _bitness;
+  s.halfOffset = _halvesCapacity;
+  s.tailBytes = _capacity;
+  s.endOfStreamReached = 0;
+  s.halfWaterline = _halfWaterline;
+  s.isCareful = 0;
+
+  _prepare(s);
+
+  s.bitOffset += bitPosition % 8;
 }
 
 /// Throws if the decoder read past the end of the input.
@@ -1805,6 +2021,7 @@ void _initBitReader(State s) {
   s.bitOffset = _bitness;
   s.halfOffset = _halvesCapacity;
   s.endOfStreamReached = 0;
+  s.halfWaterline = _halfWaterline;
   _prepare(s);
 }
 
@@ -1836,7 +2053,7 @@ void _jumpToByteBoundary(State s) {
 int _halfAvailable(State s) {
   var limit = _halvesCapacity;
 
-  if (s.endOfStreamReached != 0) {
+  if (s.endOfStreamReached != 0 || s.isCareful != 0) {
     limit = (s.tailBytes + (_halfSize - 1)) >> _logHalfSize;
   }
 
@@ -1893,7 +2110,7 @@ void _copyBytes(State s, Int8List data, int offset, int length) {
   }
 
   while (length > 0) {
-    final len = _readInput(s.input, data, offset, length);
+    final len = s.input!.read(data, offset, length);
 
     if (len <= 0) {
       throw const BrotliException('Truncated input');
@@ -1926,29 +2143,195 @@ void _bytesToNibbles(State s, int byteLen) {
   }
 }
 
-int _readInput(InputStream? src, Int8List dst, int offset, int length) {
-  if (src == null) {
-    return -1;
-  }
-
-  final bytesRead = min(length, src.data.length - src.offset);
-
-  if (bytesRead <= 0) {
-    return -1;
-  }
-
-  dst.setRange(offset, offset + bytesRead, src.data, src.offset);
-  src.offset += bytesRead;
-
-  return bytesRead;
-}
-
-/// Size of the chunks emitted by [decodeToSink].
+/// Size of the chunks of decompressed output.
 const _outputChunkSize = 16384;
+
+/// Decodes Brotli-compressed input received in chunks.
+///
+/// Decompressed bytes are handed to the `onChunk` callback as soon as they
+/// are decoded, in chunks of at most 16 KiB. Every chunk is a view on a
+/// buffer that is never written again where the chunk is, so the callee may
+/// keep it.
+///
+/// When the compound dictionary is not empty it's attached to the decoder
+/// before decoding starts (see the "Shared Brotli" draft). When large windows
+/// are enabled, streams using the "Large Window Brotli" extension are
+/// accepted.
+final class StreamDecoder {
+  /// Creates a decoder for input that is [add]ed in chunks, then [close]d.
+  StreamDecoder(
+    void Function(Uint8List chunk) onChunk, {
+    List<int> compoundDictionary = const [],
+    bool largeWindow = false,
+  }) : this._(
+         InputStream.streaming(),
+         onChunk,
+         compoundDictionary,
+         largeWindow,
+       );
+
+  StreamDecoder._(
+    this._input,
+    this._onChunk,
+    List<int> compoundDictionary,
+    bool largeWindow,
+  ) {
+    if (compoundDictionary.isNotEmpty) {
+      _attachDictionaryChunk(_s, compoundDictionary);
+    }
+
+    if (largeWindow) {
+      // Read by `_decodeWindowBits` as "large window streams are allowed".
+      _s.isLargeWindow = 1;
+    }
+
+    _initState(_s, _input);
+  }
+
+  final _s = State();
+  final InputStream _input;
+  final void Function(Uint8List chunk) _onChunk;
+  var _chunk = Uint8List(0);
+  var _emitted = 0;
+  var _isDone = false;
+  var _hasFailed = false;
+
+  /// Whether the end of the compressed stream was decoded.
+  ///
+  /// Input added after it is ignored.
+  bool get isDone => _isDone;
+
+  /// Number of compressed bytes held in memory, for tests.
+  int get retainedInput => _input.retained;
+
+  /// Adds `data[start:end]` to the input, and decodes as much as possible.
+  ///
+  /// Throws a [BrotliException] if the input is not valid Brotli data. Input
+  /// added after that is ignored.
+  void add(List<int> data, [int start = 0, int? end]) {
+    end = RangeError.checkValidRange(start, end, data.length);
+
+    if (_isDone || _hasFailed) {
+      return;
+    }
+
+    _input.add(data, start, end);
+    _decode();
+  }
+
+  /// Signals the end of the input, and decodes the rest of it.
+  ///
+  /// Throws a [BrotliException] if the input is not valid Brotli data, or
+  /// ends before the end of the compressed stream.
+  void close() {
+    if (_input.closed) {
+      return;
+    }
+
+    _input.closed = true;
+
+    if (_isDone || _hasFailed) {
+      return;
+    }
+
+    _decode();
+
+    if (!_isDone) {
+      throw const BrotliException('Truncated input');
+    }
+  }
+
+  void _decode() {
+    final s = _s;
+
+    try {
+      if (s.isCareful != 0) {
+        // Read the input added since decoding stopped.
+        _seek(s, _bitPosition(s));
+      }
+
+      while (true) {
+        if (s.outputUsed == _chunk.length) {
+          _nextChunk();
+        }
+
+        try {
+          _decompress(s);
+        } on _NeedsMoreInput {
+          _flush();
+          return;
+        } on BrotliException {
+          // An error after reading past the input may be caused by what was
+          // read there: wait for the actual input.
+          if (s.isCareful != 0 && _unreadBits(s) < 0) {
+            _restoreSnapshot(s);
+            _flush();
+            return;
+          }
+
+          rethrow;
+        }
+
+        _emit();
+
+        if (s.runningState == _finished) {
+          _isDone = true;
+          _close(s);
+          return;
+        }
+      }
+    } catch (_) {
+      _hasFailed = true;
+      rethrow;
+    }
+  }
+
+  /// Outputs everything decoded so far, while waiting for more input.
+  ///
+  /// It's only called at a checkpoint, before which decoding never goes back,
+  /// so the bytes before it in the ring buffer are final. Otherwise they are
+  /// only written when the ring buffer is full, or at the end of the stream.
+  void _flush() {
+    final s = _s;
+
+    s.ringBufferBytesReady = min(s.pos, s.ringBufferSize);
+
+    while (_writeRingBuffer(s) == 0) {
+      // The chunk is full.
+      _emit();
+      _nextChunk();
+    }
+
+    _emit();
+  }
+
+  void _nextChunk() {
+    _chunk = Uint8List(_outputChunkSize);
+    _emitted = 0;
+    _s
+      ..output = _chunk
+      ..outputOffset = 0
+      ..outputLength = _chunk.length
+      ..outputUsed = 0;
+  }
+
+  void _emit() {
+    final used = _s.outputUsed;
+
+    if (used > _emitted) {
+      _onChunk(
+        _emitted == 0 && used == _chunk.length
+            ? _chunk
+            : Uint8List.sublistView(_chunk, _emitted, used),
+      );
+      _emitted = used;
+    }
+  }
+}
 
 /// Decodes the Brotli-compressed [data] and returns the decompressed bytes.
 ///
-/// See [decodeToSink] for [compoundDictionary] and [largeWindow].
+/// See [StreamDecoder] for [compoundDictionary] and [largeWindow].
 Uint8List decodeBytes(
   List<int> data, {
   List<int> compoundDictionary = const [],
@@ -1956,69 +2339,12 @@ Uint8List decodeBytes(
 }) {
   final builder = BytesBuilder(copy: false);
 
-  decodeToSink(
-    data,
+  StreamDecoder._(
+    InputStream(data),
     builder.add,
-    compoundDictionary: compoundDictionary,
-    largeWindow: largeWindow,
-  );
+    compoundDictionary,
+    largeWindow,
+  )._decode();
 
   return builder.takeBytes();
-}
-
-/// Decodes the Brotli-compressed [data], handing the decompressed bytes to
-/// [onChunk] in chunks of at most 16 KiB.
-///
-/// Every chunk is a freshly allocated [Uint8List] that the callee may keep.
-///
-/// When [compoundDictionary] is not empty it's attached to the decoder before
-/// decoding starts (see the "Shared Brotli" draft). When [largeWindow] is
-/// `true`, streams using the "Large Window Brotli" extension are accepted.
-void decodeToSink(
-  List<int> data,
-  void Function(Uint8List chunk) onChunk, {
-  List<int> compoundDictionary = const [],
-  bool largeWindow = false,
-}) {
-  final s = State();
-
-  if (compoundDictionary.isNotEmpty) {
-    _attachDictionaryChunk(s, compoundDictionary);
-  }
-
-  if (largeWindow) {
-    // Read by `_decodeWindowBits` as "large window streams are allowed".
-    s.isLargeWindow = 1;
-  }
-
-  _initState(s, InputStream(data));
-
-  try {
-    // `_decompress` returns when the chunk is full, when the stream is
-    // finished, or when a compound dictionary copy reaches the end of the ring
-    // buffer (with a partially filled chunk). Only the state tells them apart.
-    while (s.runningState != _finished) {
-      final chunk = Uint8List(_outputChunkSize);
-
-      s
-        ..outputOffset = 0
-        ..output = chunk
-        ..outputLength = chunk.length
-        ..outputUsed = 0;
-
-      _decompress(s);
-
-      final length = s.outputUsed;
-
-      if (length > 0) {
-        onChunk(
-          length == chunk.length
-              ? chunk
-              : Uint8List.sublistView(chunk, 0, length),
-        );
-      }
-    }
-  } finally {
-    _close(s);
-  }
 }

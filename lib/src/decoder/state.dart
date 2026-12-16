@@ -85,6 +85,17 @@ final class State {
 
   InputStream? input;
 
+  // Streaming. When the input is not closed, the bit reader may hold less
+  // input than it was asked for: [isCareful] is then 1, and [halfWaterline]
+  // is lowered to where the received input ends, so the checks past it
+  // verify that the decoder didn't read past the input, and go back to the
+  // last [snapshot] if it did.
+  int halfWaterline = 0;
+  int isStreaming = 0;
+  int isCareful = 0;
+  final Int32List snapshot = Int32List(35);
+  int snapshotBits = 0;
+
   State() {
     rings[0] = 16;
     rings[1] = 15;

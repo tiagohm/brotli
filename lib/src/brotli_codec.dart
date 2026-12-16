@@ -93,8 +93,12 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
 /// final decompressed = File('data.br').openRead().transform(brotli.decoder);
 /// ```
 ///
-/// Brotli streams are decoded once the whole compressed input has been
-/// received; the decompressed output is then emitted in chunks.
+/// When transforming a stream, the input is decoded as it's received:
+/// decompressed bytes are emitted, in chunks of at most 16 KiB, as soon as
+/// the compressed bytes they come from have arrived, including everything
+/// before a flush of the encoder. Only the bytes that the decoder may still
+/// need to read again are kept in memory, besides the sliding window of
+/// decompressed data (up to 16 MiB, as set by the encoder).
 final class BrotliDecoder extends Converter<List<int>, List<int>> {
   /// Creates a Brotli decoder.
   ///
@@ -128,24 +132,27 @@ final class BrotliDecoder extends Converter<List<int>, List<int>> {
 }
 
 final class _BrotliDecoderSink implements ByteConversionSink {
-  _BrotliDecoderSink(this._sink, this._decoder);
+  _BrotliDecoderSink(this._sink, BrotliDecoder decoder)
+    : _decoder = StreamDecoder(
+        _sink.add,
+        compoundDictionary: decoder.compoundDictionary,
+        largeWindow: decoder.largeWindow,
+      );
 
   final Sink<List<int>> _sink;
-  final BrotliDecoder _decoder;
-  final _buffer = BytesBuilder();
+  final StreamDecoder _decoder;
   var _isClosed = false;
 
   @override
   void add(List<int> chunk) {
     _checkNotClosed();
-    _buffer.add(chunk);
+    _decoder.add(chunk);
   }
 
   @override
   void addSlice(List<int> chunk, int start, int end, bool isLast) {
     _checkNotClosed();
-    RangeError.checkValidRange(start, end, chunk.length);
-    _buffer.add(chunk.sublist(start, end));
+    _decoder.add(chunk, start, end);
 
     if (isLast) {
       close();
@@ -159,12 +166,7 @@ final class _BrotliDecoderSink implements ByteConversionSink {
     }
 
     _isClosed = true;
-    decodeToSink(
-      _buffer.takeBytes(),
-      _sink.add,
-      compoundDictionary: _decoder.compoundDictionary,
-      largeWindow: _decoder.largeWindow,
-    );
+    _decoder.close();
     _sink.close();
   }
 
