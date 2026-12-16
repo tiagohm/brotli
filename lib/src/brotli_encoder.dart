@@ -16,9 +16,11 @@ import 'encoder/encode.dart';
 ///     .pipe(File('data.txt.br').openWrite());
 /// ```
 ///
-/// Only the fastest [quality] levels, 0 and 1, are supported for now. The
-/// output is the same as the one of the reference C encoder, `libbrotlienc`,
-/// with the same parameters.
+/// The [quality] levels from 0 to 9 are supported for now. The output is the
+/// same as the one of the reference C encoder, `libbrotlienc` 1.2.0, with the
+/// same parameters, as built by GCC or Clang for 64-bit platforms. From level
+/// 5, builds with MSVC or for 32-bit platforms choose other hashers, so their
+/// output differs, while being as valid.
 final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// Creates a Brotli encoder.
   ///
@@ -29,7 +31,7 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
   static const minQuality = 0;
 
   /// The highest [quality] level supported.
-  static const maxQuality = 1;
+  static const maxQuality = 9;
 
   /// The default [quality] level.
   static const defaultQuality = 1;
@@ -45,18 +47,23 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
 
   /// The compression level: higher levels compress better, but more slowly.
   ///
-  /// Brotli defines levels from 0 to 11, but only 0 and 1 are supported for
-  /// now. Level 0 makes a single pass over the input; level 1 makes two and
-  /// compresses a bit better.
+  /// Brotli defines levels from 0 to 11, but only 0 to 9 are supported for
+  /// now. Levels 0 and 1 compress each block on its own, in one or two passes.
+  /// From level 2, references reach back across the whole window, and each
+  /// level searches further for them; from level 4, the data is split into
+  /// blocks with codes of their own, and from level 5 literals are coded by
+  /// context.
   final int quality;
 
   /// The base-2 logarithm of the window size, from [minWindowBits] to
   /// [maxWindowBits].
   ///
-  /// The input is compressed in blocks of up to `1 << windowBits` bytes, and
-  /// a decoder needs a buffer of that size. At levels 0 and 1, references
-  /// reach back at most 256 KiB (minus 16 bytes), whatever the window, and
-  /// streams declare a window of at least 18 bits.
+  /// A decoder needs a buffer of `1 << windowBits` bytes. At levels 0 and 1,
+  /// the input is compressed in blocks of up to that size, references reach
+  /// back at most 256 KiB (minus 16 bytes), whatever the window, and streams
+  /// declare a window of at least 18 bits. From level 2, the encoder may
+  /// gather up to twice the window, or 128 KiB if more, and at most 16 MiB,
+  /// before it writes this input as one meta-block, unless flushed.
   final int windowBits;
 
   /// Compresses [input] into a complete Brotli stream.
@@ -75,10 +82,14 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
 
   /// Starts a chunked compression, whose output goes to [sink].
   ///
-  /// The returned sink buffers the input and compresses it in blocks of
-  /// `1 << windowBits` bytes, so the output is the same however the input is
-  /// split. Call [BrotliEncoderSink.flush] to compress what was buffered and
-  /// make it decodable right away, as for messages sent over a connection.
+  /// At levels 0 and 1, the returned sink buffers the input and compresses it
+  /// in blocks of `1 << windowBits` bytes, so the output is the same however
+  /// the input is split. From level 2, the input goes to the window of the
+  /// encoder as it is added, and the output is the one of the reference
+  /// encoder given the same chunks: it guesses the size of the input from the
+  /// first block, which only matters from 1 MiB. Call
+  /// [BrotliEncoderSink.flush] to compress what was added and make it
+  /// decodable right away, as for messages sent over a connection.
   ///
   /// Throws as [convert] for unsupported parameters.
   @override
@@ -103,22 +114,34 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
 
 /// The sink of a chunked compression with a [BrotliEncoder].
 ///
-/// Input is buffered until a block of `1 << windowBits` bytes is complete,
-/// then compressed. [flush] compresses the buffered input right away, and
+/// At levels 0 and 1, input is buffered until a block of `1 << windowBits`
+/// bytes is complete, then compressed; from level 2, the encoder keeps it in
+/// its window. [flush] compresses the input added so far right away, and
 /// [close] ends the stream.
+///
+/// The output sink must not call [add], [addSlice], [flush] or [close] while it
+/// receives output: these throw a [StateError] then.
 final class BrotliEncoderSink implements ByteConversionSink {
   BrotliEncoderSink._(this._sink, BrotliEncoder encoder)
-    : _encoder = FastEncoder(quality: encoder.quality, windowBits: encoder.windowBits),
+    : _encoder = createStreamEncoder(quality: encoder.quality, windowBits: encoder.windowBits),
+      _isBuffered = encoder.quality < 2,
       _blockSize = 1 << encoder.windowBits;
 
   final Sink<List<int>> _sink;
-  final FastEncoder _encoder;
+  final StreamEncoder _encoder;
+
+  /// Whether the input is buffered in blocks (levels 0 and 1): the other
+  /// levels have a window of their own.
+  final bool _isBuffered;
   final int _blockSize;
 
   /// The input not compressed yet. It grows up to the block size.
   var _buffer = Uint8List(0);
   var _buffered = 0;
   var _isClosed = false;
+
+  /// Whether the encoder is running, and may hand output to the sink.
+  var _isCompressing = false;
 
   @override
   void add(List<int> chunk) => addSlice(chunk, 0, chunk.length, false);
@@ -127,6 +150,22 @@ final class BrotliEncoderSink implements ByteConversionSink {
   void addSlice(List<int> chunk, int start, int end, bool isLast) {
     _checkNotClosed();
     RangeError.checkValidRange(start, end, chunk.length);
+
+    if (!_isBuffered) {
+      if (start < end) {
+        if (chunk is Uint8List) {
+          _compress(chunk, start, end, EncoderOperation.process);
+        } else {
+          _compress(Uint8List.fromList(chunk.sublist(start, end)), 0, end - start, EncoderOperation.process);
+        }
+      }
+
+      if (isLast) {
+        close();
+      }
+
+      return;
+    }
 
     // Whole blocks are compressed in place, when nothing is buffered.
     if (_buffered == 0 && chunk is Uint8List) {
@@ -155,8 +194,8 @@ final class BrotliEncoderSink implements ByteConversionSink {
     }
   }
 
-  /// Compresses the buffered input, and pads the output to a byte boundary,
-  /// so that a decoder can output everything added so far.
+  /// Compresses the input added so far, and pads the output to a byte
+  /// boundary, so that a decoder can output all of it.
   ///
   /// Each flush ends a meta-block, so flushing often hurts compression.
   void flush() {
@@ -173,6 +212,10 @@ final class BrotliEncoderSink implements ByteConversionSink {
   /// output sink.
   @override
   void close() {
+    if (_isCompressing) {
+      throw StateError('Cannot close the sink while it emits output');
+    }
+
     if (_isClosed) {
       return;
     }
@@ -190,7 +233,13 @@ final class BrotliEncoderSink implements ByteConversionSink {
   }
 
   void _compress(Uint8List data, int start, int end, EncoderOperation op) {
-    _encoder.compress(data, start, end, op, _sink.add);
+    _isCompressing = true;
+
+    try {
+      _encoder.compress(data, start, end, op, _sink.add);
+    } finally {
+      _isCompressing = false;
+    }
   }
 
   void _reserve(int size) {
@@ -212,6 +261,10 @@ final class BrotliEncoderSink implements ByteConversionSink {
   }
 
   void _checkNotClosed() {
+    if (_isCompressing) {
+      throw StateError('Cannot add data to the sink while it emits output');
+    }
+
     if (_isClosed) {
       throw StateError('Cannot add data to a closed sink');
     }

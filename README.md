@@ -12,8 +12,8 @@ compressed data.
 - **Standard `dart:convert` API**: a `Codec` and a `Converter` that plug into
   streams and other codecs.
 - **Streaming**: decodes the input as it arrives, with little memory.
-- **Encoding**: compresses at the fastest levels, 0 and 1, with the same output
-  as the reference C encoder.
+- **Encoding**: compresses at levels 0 to 9, with the same output as the
+  reference C encoder.
 - **Compound dictionaries**: decodes data compressed with a custom dictionary.
 - **Large windows**: optionally decodes streams created with
   `brotli --large_window`.
@@ -22,8 +22,8 @@ compressed data.
   in browsers.
 
 > [!NOTE]
-> Only compression levels 0 and 1 are supported for now. Higher levels, which
-> compress better but more slowly, are planned.
+> Compression levels 10 and 11, the densest and slowest, are not supported yet.
+> They are planned.
 
 ## Installation
 
@@ -99,9 +99,10 @@ import 'package:brotli/brotli.dart';
 
 final compressed = brotli.encode(utf8.encode(text)); // A Uint8List.
 
-// Choose the level (0 or 1) and the window size (10 to 24 bits):
-const encoder = BrotliEncoder(quality: 0, windowBits: 18);
-final faster = encoder.convert(bytes);
+// Choose the level (0 to 9, 1 by default) and the window size (10 to 24 bits,
+// 22 by default):
+const encoder = BrotliEncoder(quality: 5, windowBits: 18);
+final smaller = encoder.convert(bytes);
 ```
 
 `brotli.encoder` (or any `BrotliEncoder`) transforms a stream too:
@@ -113,9 +114,9 @@ await File('data.txt')
     .pipe(File('data.txt.br').openWrite());
 ```
 
-The input is compressed in blocks of `1 << windowBits` bytes, 4 MiB by default.
-To send what was added so far right away, as messages over a connection, use a
-chunked conversion and call `flush`:
+The output comes as blocks of input are compressed. To send what was added so
+far right away, as messages over a connection, use a chunked conversion and call
+`flush`:
 
 ```dart
 final sink = brotli.encoder.startChunkedConversion(socket);
@@ -126,9 +127,25 @@ sink
 ```
 
 The output is the same, byte for byte, as the one of the reference C encoder
-(`libbrotlienc`) with the same parameters. In compression ratio, level 0 is close
-to `gzip -1`, and level 1 is between `gzip -1` and `gzip -6`; both compress
-tens of MiB per second on the Dart VM.
+(`libbrotlienc` 1.2.0, as built by GCC or Clang for 64-bit platforms, as in
+most Linux distributions and Homebrew) with the same parameters. Higher levels compress better, but more slowly. On `bible.txt` (4.2
+MiB of English text), with the Dart VM in AOT mode on one machine:
+
+| Level | Size  | Speed     |
+| ----: | ----: | --------: |
+|     0 | 37.9% | 50 MiB/s  |
+|     1 | 34.9% | 35 MiB/s  |
+|     2 | 33.0% | 21 MiB/s  |
+|     3 | 32.6% | 19 MiB/s  |
+|     4 | 29.6% | 13 MiB/s  |
+|     5 | 28.3% | 7.7 MiB/s |
+|     6 | 27.6% | 5.9 MiB/s |
+|     7 | 27.1% | 4.0 MiB/s |
+|     8 | 26.7% | 3.0 MiB/s |
+|     9 | 26.4% | 2.0 MiB/s |
+
+For comparison, `gzip -1`, `-6` and `-9` give 38.9%, 31.8% and 31.5%. The C
+encoder is about three times as fast.
 
 ### Compound dictionaries
 

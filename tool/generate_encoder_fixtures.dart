@@ -47,7 +47,7 @@ void main(List<String> args) {
   }
 
   // A run of zeros, long enough for several meta-blocks at quality 0.
-  for (final quality in [0, 1]) {
+  for (final quality in zerosQualities) {
     write('zeros.q$quality.w22.br', c.compress(Uint8List(zerosLength), quality, 22));
   }
 
@@ -55,7 +55,7 @@ void main(List<String> args) {
   final alice = File('test/assets/alice.txt').readAsBytesSync();
   final cuts = [0, ...flushOffsets, alice.length];
 
-  for (final quality in [0, 1]) {
+  for (final quality in flushQualities) {
     write(
       'alice.flushed.q$quality.w16.br',
       c.compressStream(
