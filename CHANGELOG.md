@@ -1,3 +1,29 @@
+## 1.1.0
+
+### Features
+
+- Streams are now decoded as their input arrives. Before, the chunked
+  conversion sink (used by `brotli.decoder.bind`, `Stream.transform` and
+  `decodeStream`) collected the whole compressed input and only decoded it when
+  closed. Now decompressed bytes are emitted as soon as the compressed bytes
+  they come from are received, including everything written before each flush
+  of the encoder, and the compressed input is no longer kept in memory.
+  Decoding with `brotli.decode` is unchanged.
+
+### Changes
+
+- Errors are reported as soon as they are found. The chunked conversion sink
+  now throws a `BrotliException` from `add` and `addSlice` too, not only from
+  `close`, and adding to it from the sink that receives its output throws a
+  `StateError`. Output also comes in more, smaller chunks: whatever can be
+  decoded from each chunk of input.
+
+### Fixes
+
+- A stream transformed by `brotli.decoder` now ends after reporting an error
+  for an incomplete input. Before, it emitted the error but never a done
+  event, so listeners waiting for `onDone` waited forever.
+
 ## 1.0.0
 
 > [!NOTE]
