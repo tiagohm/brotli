@@ -30,6 +30,14 @@ This release modernizes the package for Dart 3.
 - Chunks emitted while transforming a stream are no longer reused, so they can
   be safely retained by listeners.
 - Decoded bytes are no longer signed when transforming a stream.
+- Fixed compound dictionary copies, which read from the wrong offset (producing
+  garbage) unless they started at the beginning of the dictionary.
+- Fixed the bounds check of compound dictionary copies, inherited reversed from
+  the reference Java decoder: valid copies ending before the end of the
+  dictionary were rejected, while copies running past it crashed with a
+  `RangeError`. It now matches the reference C decoder.
+- Fixed the output being truncated when a compound dictionary copy reached the
+  end of the ring buffer.
 
 ### Improvements
 
@@ -45,6 +53,9 @@ This release modernizes the package for Dart 3.
 - Stricter static analysis, API documentation for every public member, a
   runnable example and a benchmark.
 - Tests run on the Dart VM and in browsers, with JavaScript and WebAssembly.
+- Ported the test suites of the reference Java decoder: the 46 synthetic
+  streams of `SynthTest` (regenerated with `tool/generate_synth_test.dart`),
+  plus checksums of the static dictionary and of every transform.
 
 ## 0.6.0
 

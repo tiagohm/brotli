@@ -97,5 +97,42 @@ void main() {
 
       expect(output, 'Kot lomom kolol slona!');
     });
+
+    // The stream copies the last 22 bytes of the dictionary, so a longer
+    // dictionary makes the copy start past its first byte.
+    test('is copied from the right offset', () {
+      final codec = BrotliCodec(
+        compoundDictionary: ascii.encode(
+          'A longer prefix. Kot lomom kolol slona!',
+        ),
+      );
+
+      expect(codec.decodeToString(input), 'Kot lomom kolol slona!');
+    });
+
+    // The reference Java decoder rejects copies that don't reach the end of
+    // the dictionary, and accepts those that run past it.
+    group('bounds', () {
+      final dictionary = ascii.encode(
+        '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz',
+      );
+
+      test('allow copies ending before the end of the dictionary', () {
+        // `input` with a longer distance: copies 22 bytes from offset 24.
+        final data = [...input]..[4] = 0x00;
+        final codec = BrotliCodec(compoundDictionary: dictionary);
+
+        expect(codec.decodeToString(data), 'OPQRSTUVWXYZabcdefghij');
+      });
+
+      test('reject copies running past the end of the dictionary', () {
+        // `input` with a shorter distance, so the copy overflows the
+        // one-byte dictionary.
+        final data = [...input]..[7] = 0x18;
+        final codec = BrotliCodec(compoundDictionary: dictionary.sublist(0, 1));
+
+        expect(() => codec.decode(data), throwsA(isA<BrotliException>()));
+      });
+    });
   });
 }

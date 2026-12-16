@@ -9,6 +9,23 @@ import 'lookup.dart';
 import 'state.dart';
 import 'transforms.dart';
 
+// Values of `State.runningState`, as in the reference Java decoder.
+const _uninitialized = 0;
+const _initialized = 1;
+const _blockStart = 2;
+const _compressedBlockStart = 3;
+const _mainLoop = 4;
+const _readMetadata = 5;
+const _copyUncompressed = 6;
+const _insertLoop = 7;
+const _copyLoop = 8;
+const _useDictionary = 9;
+const _finished = 10;
+const _closed = 11;
+const _initWrite = 12;
+const _write = 13;
+const _copyCompoundDictionary = 14;
+
 const _maxHuffmanTableSize = [
   256, 402, 436, 468, 500, 534, 566, 598, //
   630, 662, 694, 726, 758, 790, 822, 854, //
@@ -168,7 +185,7 @@ int _decodeWindowBits(State s) {
 }
 
 void _initState(State s, InputStream input) {
-  if (s.runningState != 0) {
+  if (s.runningState != _uninitialized) {
     throw const BrotliException('State MUST be uninitialized');
   }
 
@@ -186,19 +203,19 @@ void _initState(State s, InputStream input) {
 
   _initBitReader(s);
 
-  s.runningState = 1;
+  s.runningState = _initialized;
 }
 
 void _close(State s) {
-  if (s.runningState == 0) {
+  if (s.runningState == _uninitialized) {
     throw const BrotliException('State must be initialized');
   }
 
-  if (s.runningState == 11) {
+  if (s.runningState == _closed) {
     return;
   }
 
-  s.runningState = 11;
+  s.runningState = _closed;
 
   if (s.input != null) {
     s.input = null;
@@ -308,8 +325,7 @@ int _readBlockLength(Int32List tableGroup, int tableIdx, State s) {
 
   _fillBitWindow(s);
 
-  return _blockLengthOffset[code] +
-      ((n <= 16) ? _readFewBits(s, n) : _readManyBits(s, n));
+  return _blockLengthOffset[code] + _readBits(s, n);
 }
 
 void _moveToFront(Int32List v, int index) {
@@ -737,8 +753,8 @@ void _maybeReallocateRingBuffer(State s) {
 
 void _readNextMetablockHeader(State s) {
   if (s.inputEnd != 0) {
-    s.nextRunningState = 10;
-    s.runningState = 12;
+    s.nextRunningState = _finished;
+    s.runningState = _initWrite;
     return;
   }
 
@@ -756,9 +772,9 @@ void _readNextMetablockHeader(State s) {
 
   if (s.isUncompressed != 0 || s.isMetadata != 0) {
     _jumpToByteBoundary(s);
-    s.runningState = s.isMetadata != 0 ? 5 : 6;
+    s.runningState = s.isMetadata != 0 ? _readMetadata : _copyUncompressed;
   } else {
-    s.runningState = 3;
+    s.runningState = _compressedBlockStart;
   }
 
   if (s.isMetadata != 0) {
@@ -953,7 +969,7 @@ void _copyUncompressedData(State s) {
 
   if (s.metaBlockLength <= 0) {
     _reload(s);
-    s.runningState = 2;
+    s.runningState = _blockStart;
     return;
   }
 
@@ -965,14 +981,14 @@ void _copyUncompressedData(State s) {
   s.pos += chunkLength;
 
   if (s.pos == s.ringBufferSize) {
-    s.nextRunningState = 6;
-    s.runningState = 12;
+    s.nextRunningState = _copyUncompressed;
+    s.runningState = _initWrite;
     return;
   }
 
   _reload(s);
 
-  s.runningState = 2;
+  s.runningState = _blockStart;
 }
 
 int _writeRingBuffer(State s) {
@@ -1032,15 +1048,15 @@ int _calculateFence(State s) {
 }
 
 void _decompress(State s) {
-  if (s.runningState == 0) {
+  if (s.runningState == _uninitialized) {
     throw const BrotliException("Can't decompress until initialized");
   }
 
-  if (s.runningState == 11) {
+  if (s.runningState == _closed) {
     throw const BrotliException("Can't decompress after close");
   }
 
-  if (s.runningState == 1) {
+  if (s.runningState == _initialized) {
     final windowBits = _decodeWindowBits(s);
 
     if (windowBits == -1) {
@@ -1049,7 +1065,7 @@ void _decompress(State s) {
 
     s.maxRingBufferSize = 1 << windowBits;
     s.maxBackwardDistance = s.maxRingBufferSize - 16;
-    s.runningState = 2;
+    s.runningState = _blockStart;
   }
 
   final lookup = contextLookup;
@@ -1058,10 +1074,9 @@ void _decompress(State s) {
   var ringBufferMask = s.ringBufferSize - 1;
   var ringBuffer = s.ringBuffer;
 
-  while (s.runningState != 10) {
+  while (s.runningState != _finished) {
     switch (s.runningState) {
-      // BLOCK_START.
-      case 2:
+      case _blockStart:
         if (s.metaBlockLength < 0) {
           throw const BrotliException('Invalid metablock length');
         }
@@ -1071,15 +1086,13 @@ void _decompress(State s) {
         ringBufferMask = s.ringBufferSize - 1;
         ringBuffer = s.ringBuffer;
         continue;
-      // COMPRESSED_BLOCK_START.
-      case 3:
+      case _compressedBlockStart:
         _readMetablockHuffmanCodesAndContextMaps(s);
-        s.runningState = 4;
+        s.runningState = _mainLoop;
         continue;
-      // MAIN_LOOP.
-      case 4:
+      case _mainLoop:
         if (s.metaBlockLength <= 0) {
-          s.runningState = 2;
+          s.runningState = _blockStart;
           continue;
         }
 
@@ -1115,11 +1128,10 @@ void _decompress(State s) {
         s.copyLength = copyLengthOffset + _readBits(s, copyLengthExtraBits);
 
         s.j = 0;
-        s.runningState = 7;
+        s.runningState = _insertLoop;
 
         continue;
-      // INSERT_LOOP.
-      case 7:
+      case _insertLoop:
         if (s.trivialLiteralContext != 0) {
           while (s.j < s.insertLength) {
             _readMoreInput(s);
@@ -1142,8 +1154,8 @@ void _decompress(State s) {
             s.j++;
 
             if (s.pos >= fence) {
-              s.nextRunningState = 7;
-              s.runningState = 12;
+              s.nextRunningState = _insertLoop;
+              s.runningState = _initWrite;
               break;
             }
           }
@@ -1175,21 +1187,21 @@ void _decompress(State s) {
             s.j++;
 
             if (s.pos >= fence) {
-              s.nextRunningState = 7;
-              s.runningState = 12;
+              s.nextRunningState = _insertLoop;
+              s.runningState = _initWrite;
               break;
             }
           }
         }
 
-        if (s.runningState != 7) {
+        if (s.runningState != _insertLoop) {
           continue;
         }
 
         s.metaBlockLength -= s.insertLength;
 
         if (s.metaBlockLength <= 0) {
-          s.runningState = 4;
+          s.runningState = _mainLoop;
           continue;
         }
 
@@ -1246,7 +1258,7 @@ void _decompress(State s) {
         }
 
         if (s.distance > s.maxDistance) {
-          s.runningState = 9;
+          s.runningState = _useDictionary;
           continue;
         }
 
@@ -1260,10 +1272,9 @@ void _decompress(State s) {
         }
 
         s.j = 0;
-        s.runningState = 8;
+        s.runningState = _copyLoop;
         continue;
-      // COPY_LOOP.
-      case 8:
+      case _copyLoop:
         var src = (s.pos - s.distance) & ringBufferMask;
         var dst = s.pos;
         final copyLength = s.copyLength - s.j;
@@ -1294,37 +1305,34 @@ void _decompress(State s) {
             s.j++;
 
             if (s.pos >= fence) {
-              s.nextRunningState = 8;
-              s.runningState = 12;
+              s.nextRunningState = _copyLoop;
+              s.runningState = _initWrite;
               break;
             }
           }
         }
 
-        if (s.runningState == 8) {
-          s.runningState = 4;
+        if (s.runningState == _copyLoop) {
+          s.runningState = _mainLoop;
         }
 
         continue;
-      // COPY_FROM_COMPOUND_DICTIONARY.
-      case 9:
+      case _useDictionary:
         _doUseDictionary(s, fence);
         continue;
-      // USE_DICTIONARY.
-      case 14:
+      case _copyCompoundDictionary:
         s.pos += _copyFromCompoundDictionary(s, fence);
 
         if (s.pos >= fence) {
-          s.nextRunningState = 14;
-          s.runningState = 12;
+          s.nextRunningState = _copyCompoundDictionary;
+          s.runningState = _initWrite;
           return;
         }
 
-        s.runningState = 4;
+        s.runningState = _mainLoop;
 
         continue;
-      // READ_METADATA.
-      case 5:
+      case _readMetadata:
         while (s.metaBlockLength > 0) {
           _readMoreInput(s);
 
@@ -1334,19 +1342,16 @@ void _decompress(State s) {
           s.metaBlockLength--;
         }
 
-        s.runningState = 2;
+        s.runningState = _blockStart;
         continue;
-      // COPY_UNCOMPRESSED.
-      case 6:
+      case _copyUncompressed:
         _copyUncompressedData(s);
         continue;
-      // INIT_WRITE.
-      case 12:
+      case _initWrite:
         s.ringBufferBytesReady = min(s.pos, s.ringBufferSize);
-        s.runningState = 13;
+        s.runningState = _write;
         continue;
-      // WRITE.
-      case 13:
+      case _write:
         if (_writeRingBuffer(s) == 0) {
           return;
         }
@@ -1376,7 +1381,7 @@ void _decompress(State s) {
     }
   }
 
-  if (s.runningState == 10) {
+  if (s.runningState == _finished) {
     if (s.metaBlockLength < 0) {
       throw const BrotliException('Invalid metablock length');
     }
@@ -1387,7 +1392,7 @@ void _decompress(State s) {
 }
 
 void _attachDictionaryChunk(State s, List<int> data) {
-  if (s.runningState != 0) {
+  if (s.runningState != _uninitialized) {
     throw const BrotliException('State must be freshly initialized');
   }
 
@@ -1420,12 +1425,8 @@ void _doUseDictionary(State s, int fence) {
 
   if (address < 0) {
     _initializeCompoundDictionaryCopy(s, -address - 1, s.copyLength);
-    s.runningState = 14;
+    s.runningState = _copyCompoundDictionary;
   } else {
-    if (s.distance > 0x7FFFFFFC) {
-      throw const BrotliException('Invalid backward reference');
-    }
-
     final wordLength = s.copyLength;
 
     if (wordLength > 31) {
@@ -1438,18 +1439,18 @@ void _doUseDictionary(State s, int fence) {
       throw const BrotliException('Invalid backward reference');
     }
 
-    var offset = dictionaryOffsets[s.copyLength];
+    var offset = dictionaryOffsets[wordLength];
     final mask = (1 << shift) - 1;
     final wordIdx = address & mask;
     final transformIdx = address >>> shift;
 
-    offset += wordIdx * s.copyLength;
+    offset += wordIdx * wordLength;
 
     if (transformIdx >= rfcTransforms.numTransforms) {
       throw const BrotliException('Invalid backward reference');
     }
 
-    final len = _transformDictionaryWord(
+    final len = transformDictionaryWord(
       s.ringBuffer,
       s.pos,
       data,
@@ -1463,10 +1464,10 @@ void _doUseDictionary(State s, int fence) {
     s.metaBlockLength -= len;
 
     if (s.pos >= fence) {
-      s.nextRunningState = 4;
-      s.runningState = 12;
+      s.nextRunningState = _mainLoop;
+      s.runningState = _initWrite;
     } else {
-      s.runningState = 4;
+      s.runningState = _mainLoop;
     }
   }
 }
@@ -1506,7 +1507,10 @@ void _initializeCompoundDictionaryCopy(State s, int address, int length) {
     index++;
   }
 
-  if (s.cdTotalSize > address + length) {
+  // The whole copy must be within the dictionary. The reference Java decoder
+  // has this comparison reversed (`cdTotalSize > address + length`); this
+  // follows the C decoder instead.
+  if (length > s.cdTotalSize - address) {
     throw const BrotliException('Invalid backward reference');
   }
 
@@ -1540,9 +1544,15 @@ int _copyFromCompoundDictionary(State s, int fence) {
       length = space;
     }
 
-    for (var i = 0; i < length; i++, pos++, s.cdBrOffset++, s.cdBrCopied++) {
-      s.ringBuffer[s.cdBrOffset] = s.cdChunks[s.cdBrIndex][pos];
-    }
+    s.ringBuffer.setRange(
+      pos,
+      pos + length,
+      s.cdChunks[s.cdBrIndex],
+      s.cdBrOffset,
+    );
+    pos += length;
+    s.cdBrOffset += length;
+    s.cdBrCopied += length;
 
     if (length == remChunkLength) {
       s.cdBrIndex++;
@@ -1554,162 +1564,6 @@ int _copyFromCompoundDictionary(State s, int fence) {
     }
   }
   return pos - origPos;
-}
-
-int _transformDictionaryWord(
-  Int8List dst,
-  int dstOffset,
-  Int8List src,
-  int srcOffset,
-  int len,
-  Transforms transforms,
-  int transformIndex,
-) {
-  var offset = dstOffset;
-  final triplets = transforms.triplets;
-  final prefixSuffixStorage = transforms.prefixSuffixStorage;
-  final prefixSuffixHeads = transforms.prefixSuffixHeads;
-  final transformOffset = 3 * transformIndex;
-  final prefixIdx = triplets[transformOffset];
-  final transformType = triplets[transformOffset + 1];
-  final suffixIdx = triplets[transformOffset + 2];
-  var prefix = prefixSuffixHeads[prefixIdx];
-  final prefixEnd = prefixSuffixHeads[prefixIdx + 1];
-  var suffix = prefixSuffixHeads[suffixIdx];
-  final suffixEnd = prefixSuffixHeads[suffixIdx + 1];
-  var omitFirst = transformType - 11;
-  var omitLast = transformType - 0;
-
-  if (omitFirst < 1 || omitFirst > 9) {
-    omitFirst = 0;
-  }
-
-  if (omitLast < 1 || omitLast > 9) {
-    omitLast = 0;
-  }
-
-  while (prefix != prefixEnd) {
-    dst[offset++] = prefixSuffixStorage[prefix++];
-  }
-
-  if (omitFirst > len) {
-    omitFirst = len;
-  }
-
-  srcOffset += omitFirst;
-  len -= omitFirst;
-  len -= omitLast;
-
-  var i = len;
-
-  while (i > 0) {
-    dst[offset++] = src[srcOffset++];
-    i--;
-  }
-
-  if (transformType == 10 || transformType == 11) {
-    var uppercaseOffset = offset - len;
-
-    if (transformType == 10) {
-      len = 1;
-    }
-
-    while (len > 0) {
-      final c0 = dst[uppercaseOffset] & 0xFF;
-
-      if (c0 < 0xC0) {
-        if (c0 >= 97 && c0 <= 122) {
-          dst[uppercaseOffset] ^= 32;
-        }
-        uppercaseOffset += 1;
-        len -= 1;
-      } else if (c0 < 0xE0) {
-        dst[uppercaseOffset + 1] ^= 32;
-        uppercaseOffset += 2;
-        len -= 2;
-      } else {
-        dst[uppercaseOffset + 2] ^= 5;
-        uppercaseOffset += 3;
-        len -= 3;
-      }
-    }
-  } else if (transformType == 21 || transformType == 22) {
-    var shiftOffset = offset - len;
-    final param = transforms.params[transformIndex];
-    var scalar = (param & 0x7FFF) + (0x1000000 - (param & 0x8000));
-
-    while (len > 0) {
-      var step = 1;
-      final c0 = dst[shiftOffset] & 0xFF;
-
-      if (c0 < 0x80) {
-        scalar += c0;
-        dst[shiftOffset] = scalar & 0x7F;
-      } else if (c0 < 0xC0) {
-      } else if (c0 < 0xE0) {
-        if (len >= 2) {
-          final c1 = dst[shiftOffset + 1];
-
-          scalar += (c1 & 0x3F) | ((c0 & 0x1F) << 6);
-          dst[shiftOffset] = 0xC0 | ((scalar >> 6) & 0x1F);
-          dst[shiftOffset + 1] = (c1 & 0xC0) | (scalar & 0x3F);
-
-          step = 2;
-        } else {
-          step = len;
-        }
-      } else if (c0 < 0xF0) {
-        if (len >= 3) {
-          final c1 = dst[shiftOffset + 1];
-          final c2 = dst[shiftOffset + 2];
-
-          scalar += (c2 & 0x3F) | ((c1 & 0x3F) << 6) | ((c0 & 0x0F) << 12);
-
-          dst[shiftOffset] = 0xE0 | ((scalar >> 12) & 0x0F);
-          dst[shiftOffset + 1] = (c1 & 0xC0) | ((scalar >> 6) & 0x3F);
-          dst[shiftOffset + 2] = (c2 & 0xC0) | (scalar & 0x3F);
-
-          step = 3;
-        } else {
-          step = len;
-        }
-      } else if (c0 < 0xF8) {
-        if (len >= 4) {
-          final c1 = dst[shiftOffset + 1];
-          final c2 = dst[shiftOffset + 2];
-          final c3 = dst[shiftOffset + 3];
-
-          scalar +=
-              (c3 & 0x3F) |
-              ((c2 & 0x3F) << 6) |
-              ((c1 & 0x3F) << 12) |
-              ((c0 & 0x07) << 18);
-
-          dst[shiftOffset] = 0xF0 | ((scalar >> 18) & 0x07);
-          dst[shiftOffset + 1] = (c1 & 0xC0) | ((scalar >> 12) & 0x3F);
-          dst[shiftOffset + 2] = (c2 & 0xC0) | ((scalar >> 6) & 0x3F);
-          dst[shiftOffset + 3] = (c3 & 0xC0) | (scalar & 0x3F);
-
-          step = 4;
-        } else {
-          step = len;
-        }
-      }
-
-      shiftOffset += step;
-      len -= step;
-
-      if (transformType == 21) {
-        len = 0;
-      }
-    }
-  }
-
-  while (suffix != suffixEnd) {
-    dst[offset++] = prefixSuffixStorage[suffix++];
-  }
-
-  return offset - dstOffset;
 }
 
 int _getNextKey(int key, int len) {
@@ -1917,7 +1771,7 @@ int _readBits(State s, int n) {
 
 int _readManyBits(State s, int n) {
   final low = _readFewBits(s, 16);
-  _fillBitWindow(s);
+  _doFillBitWindow(s);
   return low | (_readFewBits(s, n - 16) << 16);
 }
 
@@ -2018,7 +1872,7 @@ void _copyBytes(State s, Int8List data, int offset, int length) {
   while (length > 0) {
     final len = _readInput(s.input, data, offset, length);
 
-    if (len == -1) {
+    if (len <= 0) {
       throw const BrotliException('Unexpected end of input');
     }
 
@@ -2117,7 +1971,10 @@ void decodeToSink(
   _initState(s, InputStream(data));
 
   try {
-    while (true) {
+    // `_decompress` returns when the chunk is full, when the stream is
+    // finished, or when a compound dictionary copy reaches the end of the ring
+    // buffer (with a partially filled chunk). Only the state tells them apart.
+    while (s.runningState != _finished) {
       final chunk = Uint8List(_outputChunkSize);
 
       s
@@ -2136,10 +1993,6 @@ void decodeToSink(
               ? chunk
               : Uint8List.sublistView(chunk, 0, length),
         );
-      }
-
-      if (length < chunk.length) {
-        break;
       }
     }
   } finally {

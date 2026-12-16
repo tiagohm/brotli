@@ -14,8 +14,9 @@ compressed data.
 - **Compound dictionaries**: decodes data compressed with a custom dictionary.
 - **Large windows**: optionally decodes streams created with
   `brotli --large_window`.
-- **Well tested**: checked against the reference test vectors of
-  [google/brotli](https://github.com/google/brotli), on the VM and in browsers.
+- **Well tested**: checked against the test vectors and the synthetic test
+  suite of [google/brotli](https://github.com/google/brotli), on the VM and
+  in browsers.
 
 > [!NOTE]
 > This package only **decodes** Brotli. Encoding is not supported.

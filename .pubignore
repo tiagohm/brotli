@@ -7,3 +7,6 @@ doc/api/
 
 # Tests (and their ~12 MB of reference files) only live in the repository.
 /test/
+
+# Development scripts.
+/tool/
