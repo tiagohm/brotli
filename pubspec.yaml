@@ -1,6 +1,6 @@
 name: brotli
 description: >-
-  A pure Dart Brotli (RFC 7932) decoder with no native dependencies.
+  A pure Dart Brotli (RFC 7932) decoder and encoder with no native dependencies.
   Works on the Dart VM, Flutter and the web (JavaScript and WebAssembly).
 version: 1.1.0
 homepage: https://github.com/tiagohm/brotli

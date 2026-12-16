@@ -4,7 +4,7 @@
 [![pub package](https://img.shields.io/pub/v/brotli)](https://pub.dev/packages/brotli)
 [![CI](https://github.com/tiagohm/brotli/actions/workflows/ci.yml/badge.svg)](https://github.com/tiagohm/brotli/actions/workflows/ci.yml)
 
-A pure Dart decoder for [Brotli](https://www.rfc-editor.org/rfc/rfc7932)
+A pure Dart decoder and encoder for [Brotli](https://www.rfc-editor.org/rfc/rfc7932)
 compressed data.
 
 - **No native dependencies**: works anywhere Dart runs — the Dart VM, Flutter
@@ -12,6 +12,8 @@ compressed data.
 - **Standard `dart:convert` API**: a `Codec` and a `Converter` that plug into
   streams and other codecs.
 - **Streaming**: decodes the input as it arrives, with little memory.
+- **Encoding**: compresses at the fastest levels, 0 and 1, with the same output
+  as the reference C encoder.
 - **Compound dictionaries**: decodes data compressed with a custom dictionary.
 - **Large windows**: optionally decodes streams created with
   `brotli --large_window`.
@@ -20,7 +22,8 @@ compressed data.
   in browsers.
 
 > [!NOTE]
-> This package only **decodes** Brotli. Encoding is not supported.
+> Only compression levels 0 and 1 are supported for now. Higher levels, which
+> compress better but more slowly, are planned.
 
 ## Installation
 
@@ -87,6 +90,46 @@ server-sent events. The compressed input is not accumulated in memory: only the
 sliding window of decompressed data is (at most 16 MiB, as chosen by the
 encoder).
 
+### Encoding
+
+```dart
+import 'dart:convert';
+
+import 'package:brotli/brotli.dart';
+
+final compressed = brotli.encode(utf8.encode(text)); // A Uint8List.
+
+// Choose the level (0 or 1) and the window size (10 to 24 bits):
+const encoder = BrotliEncoder(quality: 0, windowBits: 18);
+final faster = encoder.convert(bytes);
+```
+
+`brotli.encoder` (or any `BrotliEncoder`) transforms a stream too:
+
+```dart
+await File('data.txt')
+    .openRead()
+    .transform(brotli.encoder)
+    .pipe(File('data.txt.br').openWrite());
+```
+
+The input is compressed in blocks of `1 << windowBits` bytes, 4 MiB by default.
+To send what was added so far right away, as messages over a connection, use a
+chunked conversion and call `flush`:
+
+```dart
+final sink = brotli.encoder.startChunkedConversion(socket);
+
+sink
+  ..add(utf8.encode('first message'))
+  ..flush(); // Decodable by the other side now.
+```
+
+The output is the same, byte for byte, as the one of the reference C encoder
+(`libbrotlienc`) with the same parameters. In compression ratio, level 0 is close
+to `gzip -1`, and level 1 is between `gzip -1` and `gzip -6`; both compress
+tens of MiB per second on the Dart VM.
+
 ### Compound dictionaries
 
 If the data was compressed with a custom dictionary, pass the same dictionary
@@ -136,10 +179,12 @@ dart analyze
 dart test                                # Dart VM
 dart test -p chrome                      # Web (dart2js)
 dart test -p chrome -c dart2wasm         # Web (WebAssembly)
-dart run benchmark/decode_benchmark.dart # Throughput benchmark
+dart run benchmark/decode_benchmark.dart # Decoding throughput
+dart run benchmark/encode_benchmark.dart # Encoding throughput
 ```
 
 ## License
 
 [MIT](LICENSE). The decoder is a port of the Java decoder of
-[google/brotli](https://github.com/google/brotli), which is also MIT-licensed.
+[google/brotli](https://github.com/google/brotli), and the encoder a port of its C
+encoder, both also MIT-licensed.

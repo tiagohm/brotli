@@ -1,0 +1,270 @@
+// The streaming encoder for the fast qualities, ported from
+// `BrotliEncoderCompressStreamFast` of c/enc/encode.c.
+//
+// ignore_for_file: public_member_api_docs
+
+import 'dart:typed_data';
+
+import 'bit_writer.dart';
+import 'compress_fragment.dart';
+import 'compress_fragment_two_pass.dart';
+
+/// The smallest and largest window sizes, in bits.
+const minWindowBits = 10;
+const maxWindowBits = 24;
+
+/// What to do after compressing the input of a call.
+enum EncoderOperation {
+  /// Nothing: more input may come.
+  process,
+
+  /// Make everything given so far decodable.
+  flush,
+
+  /// End the stream.
+  finish,
+}
+
+/// Compresses a stream, at quality 0 or 1.
+///
+/// Like the reference encoder, each call to [compress] compresses its input
+/// right away, in meta-blocks of at most `1 << windowBits` bytes, which
+/// don't refer to the input of previous calls.
+final class FastEncoder {
+  FastEncoder({required this.quality, required this.windowBits})
+    : assert(quality == 0 || quality == 1),
+      assert(windowBits >= minWindowBits && windowBits <= maxWindowBits) {
+    // The fast qualities use at least an 18-bit window in the stream header.
+    final (bytes, bits) = _encodeWindowBits(windowBits > 18 ? windowBits : 18);
+
+    _lastBytes = bytes;
+    _lastBytesBits = bits;
+  }
+
+  final int quality;
+  final int windowBits;
+
+  late final OnePassArena _onePass = OnePassArena();
+  late final TwoPassArena _twoPass = TwoPassArena();
+  Int32List _table = Int32List(0);
+
+  /// The bits after the last full byte of output (up to 16 for the stream
+  /// header).
+  var _lastBytes = 0;
+  var _lastBytesBits = 0;
+
+  var _isFinished = false;
+
+  /// Whether the stream was finished.
+  bool get isFinished => _isFinished;
+
+  /// Compresses `data[start:end]`, then does [operation], handing the output
+  /// bytes to [onOutput] (each list is newly allocated).
+  void compress(
+    Uint8List data,
+    int start,
+    int end,
+    EncoderOperation operation,
+    void Function(Uint8List bytes) onOutput,
+  ) {
+    if (_isFinished) {
+      throw StateError('The stream is already finished');
+    }
+
+    final blockSizeLimit = 1 << windowBits;
+    var next = start;
+    var available = end - start;
+
+    while (available != 0 || operation != EncoderOperation.process) {
+      final blockSize = available < blockSizeLimit ? available : blockSizeLimit;
+      final isLastBlock = available == blockSize;
+      final isLast = isLastBlock && operation == EncoderOperation.finish;
+      final forceFlush = isLastBlock && operation == EncoderOperation.flush;
+
+      if (forceFlush && blockSize == 0) {
+        _injectBytePaddingBlock(onOutput);
+        return;
+      }
+
+      final storage = Uint8List(2 * blockSize + 503 + 8);
+      final writer = BitWriter(storage, _lastBytesBits);
+
+      storage[0] = _lastBytes & 0xFF;
+      storage[1] = _lastBytes >> 8;
+
+      final table = _hashTable(blockSize);
+
+      if (quality == 0) {
+        compressFragmentFast(_onePass, data, next, blockSize, isLast, table, writer);
+      } else {
+        compressFragmentTwoPass(_twoPass, data, next, blockSize, isLast, table, writer);
+      }
+
+      next += blockSize;
+      available -= blockSize;
+
+      final outBytes = writer.position >> 3;
+
+      if (outBytes > 0) {
+        onOutput(Uint8List.sublistView(storage, 0, outBytes));
+      }
+
+      _lastBytes = writer.partialByte;
+      _lastBytesBits = writer.position & 7;
+
+      if (forceFlush) {
+        _injectBytePaddingBlock(onOutput);
+        return;
+      }
+
+      if (isLast) {
+        _isFinished = true;
+        return;
+      }
+    }
+  }
+
+  /// Ends the output at a byte boundary with an empty metadata meta-block, if
+  /// needed (`InjectBytePaddingBlock`).
+  void _injectBytePaddingBlock(void Function(Uint8List bytes) onOutput) {
+    if (_lastBytesBits == 0) {
+      return;
+    }
+
+    // ISLAST = 0, MNIBBLES = 11 (metadata), reserved = 0, MSKIPBYTES = 00.
+    var seal = _lastBytes | (0x6 << _lastBytesBits);
+    final sealBits = _lastBytesBits + 6;
+    final bytes = Uint8List((sealBits + 7) >> 3);
+
+    for (var i = 0; i < bytes.length; i++) {
+      bytes[i] = seal;
+      seal >>= 8;
+    }
+
+    _lastBytes = 0;
+    _lastBytesBits = 0;
+    onOutput(bytes);
+  }
+
+  /// A zeroed hash table for a block of [inputSize] bytes (`GetHashTable`).
+  Int32List _hashTable(int inputSize) {
+    final maxTableSize = quality == 0 ? 1 << 15 : 1 << 17;
+    var size = 256;
+
+    while (size < maxTableSize && size < inputSize) {
+      size <<= 1;
+    }
+
+    // Only odd shifts are supported by the one-pass encoder.
+    if (quality == 0 && (size & 0xAAAAA) == 0) {
+      size <<= 1;
+    }
+
+    if (_table.length == size) {
+      _table.fillRange(0, size, 0);
+    } else {
+      _table = Int32List(size);
+    }
+
+    return _table;
+  }
+}
+
+/// The stream header for a window of [windowBits] (`EncodeWindowBits`), as
+/// its bits and their number.
+(int, int) _encodeWindowBits(int windowBits) {
+  if (windowBits == 16) {
+    return (0, 1);
+  } else if (windowBits == 17) {
+    return (1, 7);
+  } else if (windowBits > 17) {
+    return (((windowBits - 17) << 1) | 0x01, 4);
+  } else {
+    return (((windowBits - 8) << 4) | 0x01, 7);
+  }
+}
+
+/// Compresses all of `data[start:end]` into a complete stream, as
+/// `BrotliEncoderCompress` of the reference encoder.
+///
+/// Unlike a stream, an empty input becomes a single byte, and an output that
+/// would be larger than [maxCompressedSize] is replaced by the input stored
+/// without compression.
+Uint8List encodeBytes(Uint8List data, int start, int end, {required int quality, required int windowBits}) {
+  final length = end - start;
+
+  if (length == 0) {
+    // An empty last meta-block, with a 16-bit window.
+    return Uint8List.fromList(const [6]);
+  }
+
+  final builder = BytesBuilder(copy: false);
+
+  FastEncoder(
+    quality: quality,
+    windowBits: windowBits,
+  ).compress(data, start, end, EncoderOperation.finish, builder.add);
+
+  if (builder.length > maxCompressedSize(length)) {
+    return _makeUncompressedStream(data, start, end);
+  }
+
+  return builder.takeBytes();
+}
+
+/// The size of [_makeUncompressedStream] for [inputSize] bytes: the largest
+/// output of [encodeBytes] (`BrotliEncoderMaxCompressedSize`).
+int maxCompressedSize(int inputSize) {
+  if (inputSize == 0) {
+    return 2;
+  }
+
+  // The stream header and an empty metadata meta-block, a header per
+  // uncompressed meta-block of up to 2^24 bytes, and the last empty one.
+  final numLargeBlocks = inputSize >> 14;
+
+  return inputSize + 2 + 4 * numLargeBlocks + 3 + 1;
+}
+
+/// Stores `data[start:end]` in uncompressed meta-blocks, with the smallest
+/// window (`MakeUncompressedStream`).
+Uint8List _makeUncompressedStream(Uint8List data, int start, int end) {
+  final output = Uint8List(maxCompressedSize(end - start));
+  var size = end - start;
+  var offset = start;
+  // Window bits = 10, not last; then an empty metadata block, and padding.
+  var length = 0;
+
+  output[length++] = 0x21;
+  output[length++] = 0x03;
+
+  while (size > 0) {
+    final chunkSize = size > (1 << 24) ? 1 << 24 : size;
+    var nibbles = 0;
+
+    if (chunkSize > (1 << 16)) {
+      nibbles = chunkSize > (1 << 20) ? 2 : 1;
+    }
+
+    // MNIBBLES, MLEN - 1 and ISUNCOMPRESSED: at most 30 bits, written
+    // without shifting past 31 bits.
+    final bits = (nibbles << 1) | ((chunkSize - 1) << 3) | (1 << (19 + 4 * nibbles));
+
+    output[length++] = bits;
+    output[length++] = bits >> 8;
+    output[length++] = bits >> 16;
+
+    if (nibbles == 2) {
+      output[length++] = bits >> 24;
+    }
+
+    output.setRange(length, length + chunkSize, data, offset);
+    length += chunkSize;
+    offset += chunkSize;
+    size -= chunkSize;
+  }
+
+  output[length++] = 3;
+
+  return Uint8List.sublistView(output, 0, length);
+}

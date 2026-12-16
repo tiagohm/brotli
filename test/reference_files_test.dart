@@ -55,17 +55,13 @@ void main() {
     setUpAll(() async {
       assets = await loadAssets([
         'mussum_ipsum.txt',
-        for (var quality = 0; quality <= 11; quality++)
-          'mussum_ipsum.$quality.br',
+        for (var quality = 0; quality <= 11; quality++) 'mussum_ipsum.$quality.br',
       ]);
     });
 
     for (var quality = 0; quality <= 11; quality++) {
       test('quality $quality', () {
-        expect(
-          brotli.decode(assets['mussum_ipsum.$quality.br']!),
-          assets['mussum_ipsum.txt'],
-        );
+        expect(brotli.decode(assets['mussum_ipsum.$quality.br']!), assets['mussum_ipsum.txt']);
       });
     }
   });
@@ -117,9 +113,7 @@ void main() {
     });
 
     test('unicode, from a stream', () async {
-      final output = await brotli.decodeStream(
-        _chunked(assets['unicode.br']!, 1000),
-      );
+      final output = await brotli.decodeStream(_chunked(assets['unicode.br']!, 1000));
 
       expect(output, brotli.decodeToString(assets['unicode.br']!));
     });
@@ -133,18 +127,12 @@ void main() {
     late Map<String, Uint8List> assets;
 
     setUpAll(() async {
-      assets = await loadAssets([
-        'alice.txt',
-        for (final quality in qualities) 'alice.window10.q$quality.br',
-      ]);
+      assets = await loadAssets(['alice.txt', for (final quality in qualities) 'alice.window10.q$quality.br']);
     });
 
     for (final quality in qualities) {
       test('quality $quality', () {
-        expect(
-          brotli.decode(assets['alice.window10.q$quality.br']!),
-          assets['alice.txt'],
-        );
+        expect(brotli.decode(assets['alice.window10.q$quality.br']!), assets['alice.txt']);
       });
     }
   });
@@ -167,41 +155,26 @@ void main() {
       test('quality $quality is decoded when enabled', () {
         const codec = BrotliCodec(largeWindow: true);
 
-        expect(
-          codec.decode(assets['alice.large_window.q$quality.br']!),
-          assets['alice.txt'],
-        );
+        expect(codec.decode(assets['alice.large_window.q$quality.br']!), assets['alice.txt']);
       });
     }
 
     test('is rejected by default', () {
       expect(
         () => brotli.decode(assets['alice.large_window.q11.br']!),
-        throwsA(
-          isA<BrotliException>().having(
-            (e) => e.message,
-            'message',
-            contains('largeWindow: true'),
-          ),
-        ),
+        throwsA(isA<BrotliException>().having((e) => e.message, 'message', contains('largeWindow: true'))),
       );
     });
 
     test('is supported by BrotliDecoder', () {
       const decoder = BrotliDecoder(largeWindow: true);
 
-      expect(
-        decoder.convert(assets['alice.large_window.q11.br']!),
-        assets['alice.txt'],
-      );
+      expect(decoder.convert(assets['alice.large_window.q11.br']!), assets['alice.txt']);
     });
 
     test('is supported when decoding a stream', () async {
       const codec = BrotliCodec(largeWindow: true);
-      final chunks = await _chunked(
-        assets['alice.large_window.q11.br']!,
-        4096,
-      ).transform(codec.decoder).toList();
+      final chunks = await _chunked(assets['alice.large_window.q11.br']!, 4096).transform(codec.decoder).toList();
 
       expect(chunks.expand((chunk) => chunk), assets['alice.txt']);
     });
@@ -221,10 +194,7 @@ void main() {
     });
 
     test('emits independent chunks that add up to the output', () async {
-      final chunks = await _chunked(
-        assets['random.br']!,
-        4096,
-      ).transform(brotli.decoder).toList();
+      final chunks = await _chunked(assets['random.br']!, 4096).transform(brotli.decoder).toList();
 
       // The output is larger than one chunk, so several must be emitted, and
       // none of them may be overwritten by the next one.
@@ -235,9 +205,7 @@ void main() {
     test('supports addSlice', () {
       final chunks = <List<int>>[];
       final input = assets['random.br']!;
-      final sink = brotli.decoder.startChunkedConversion(
-        ChunkedConversionSink.withCallback(chunks.addAll),
-      );
+      final sink = brotli.decoder.startChunkedConversion(ChunkedConversionSink.withCallback(chunks.addAll));
 
       sink
         ..addSlice(input, 0, 1000, false)
@@ -250,9 +218,7 @@ void main() {
 
 Stream<List<int>> _chunked(Uint8List data, int chunkSize) async* {
   for (var start = 0; start < data.length; start += chunkSize) {
-    final end = start + chunkSize < data.length
-        ? start + chunkSize
-        : data.length;
+    final end = start + chunkSize < data.length ? start + chunkSize : data.length;
     yield Uint8List.sublistView(data, start, end);
   }
 }

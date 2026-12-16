@@ -76,9 +76,7 @@ final class InputStream {
       final drop = keepFrom - _base;
       final kept = _end - drop;
       final needed = kept + length;
-      final data = needed <= _data.length
-          ? _data
-          : Uint8List(max(needed, 2 * _data.length));
+      final data = needed <= _data.length ? _data : Uint8List(max(needed, 2 * _data.length));
 
       data.setRange(0, kept, _data, drop);
       _data = data;
