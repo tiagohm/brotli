@@ -136,6 +136,41 @@ void main() {
     });
   });
 
+  group('invalid meta-block lengths', () {
+    // `ZeroCostLiterals` of the synthetic test suite: one command inserting
+    // 16 MiB of 0-bit literals...
+    const zeroCostLiterals = [
+      0x9b, 0xff, 0xff, 0xff, 0x00, 0x20, 0x54, 0x00, 0x00, 0x38, 0xd8, 0x32, //
+      0x89, 0x01, 0x12, 0x00, 0x00, 0x77, 0xda, 0xcc, 0xe1, 0x7b, 0xfa, 0x0f, //
+    ];
+    // ...in a meta-block declaring 1 MiB only.
+    final tooLongInsert = [...zeroCostLiterals]
+      ..[1] = 0x00
+      ..[2] = 0x00
+      ..[3] = 0x10;
+
+    test('are rejected', () {
+      expect(brotli.decode(zeroCostLiterals), hasLength(16777216));
+      expect(
+        () => brotli.decode(tooLongInsert),
+        throwsA(isA<BrotliException>()),
+      );
+    });
+
+    test('are rejected before emitting any output', () async {
+      var emitted = 0;
+
+      await expectLater(
+        Stream.value(
+          tooLongInsert,
+        ).transform(brotli.decoder).forEach((chunk) => emitted += chunk.length),
+        throwsA(isA<BrotliException>()),
+      );
+
+      expect(emitted, 0);
+    });
+  });
+
   group('BrotliException', () {
     test('is thrown for invalid input', () {
       expect(() => brotli.decode(const []), throwsA(isA<BrotliException>()));

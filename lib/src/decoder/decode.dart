@@ -416,7 +416,7 @@ void _readHuffmanCodeLengths(
       final repeatDelta = repeat - oldRepeat;
 
       if (symbol + repeatDelta > numSymbols) {
-        throw const BrotliException('symbol + repeatDelta > numSymbols');
+        throw const BrotliException('Corrupted code length table');
       }
 
       for (var i = 0; i < repeatDelta; i++) {
@@ -430,7 +430,7 @@ void _readHuffmanCodeLengths(
   }
 
   if (space != 0) {
-    throw const BrotliException('Unused space');
+    throw const BrotliException('Unused Huffman space');
   }
 
   codeLengths.fillRange(symbol, numSymbols, 0);
@@ -464,7 +464,7 @@ int _readSimpleHuffmanCode(
     final symbol = _readFewBits(s, maxBits);
 
     if (symbol >= alphabetSizeLimit) {
-      throw const BrotliException("Can't readHuffmanCode");
+      throw const BrotliException('Symbol out of range');
     }
 
     symbols[i] = symbol;
@@ -663,6 +663,14 @@ int _decodeContextMap(int contextMapSize, Int8List contextMap, State s) {
 }
 
 int _decodeBlockTypeAndLength(State s, int treeType, int numBlockTypes) {
+  // With a single block type, the block count (2^24, see
+  // `_readMetablockPartition`) must not run out: there are no codes to read
+  // a new block from (RFC 7932, section 9.2). The reference C decoder rejects
+  // this too; the Java one reads a block switch from an empty tree.
+  if (numBlockTypes <= 1) {
+    throw const BrotliException('Invalid block switch');
+  }
+
   final ringBuffers = s.rings;
   final offset = 4 + treeType * 2;
 
@@ -798,7 +806,8 @@ int _readMetablockPartition(State s, int treeType, int numBlockTypes) {
   if (numBlockTypes <= 1) {
     s.blockTrees[2 * treeType + 1] = offset;
     s.blockTrees[2 * treeType + 2] = offset;
-    return 1 << 28;
+    // RFC 7932, section 9.2. The reference Java decoder uses 2^28.
+    return 1 << 24;
   }
 
   final blockTypeAlphabetSize = numBlockTypes + 2;
@@ -1127,6 +1136,13 @@ void _decompress(State s) {
         final copyLengthExtraBits = insertAndCopyExtraBits >> 8;
         s.copyLength = copyLengthOffset + _readBits(s, copyLengthExtraBits);
 
+        // Like the reference C decoder, reject the command before decoding up
+        // to 16 MiB of literals that would not fit in the meta-block (the Java
+        // decoder decodes and outputs them, and fails afterwards).
+        if (s.insertLength > s.metaBlockLength) {
+          throw const BrotliException('Invalid metablock length');
+        }
+
         s.j = 0;
         s.runningState = _insertLoop;
 
@@ -1352,6 +1368,12 @@ void _decompress(State s) {
         s.runningState = _write;
         continue;
       case _write:
+        // Never output data past the end of a meta-block, as the reference C
+        // decoder: a dictionary word or copy ran past it.
+        if (s.metaBlockLength < 0) {
+          throw const BrotliException('Invalid metablock length');
+        }
+
         if (_writeRingBuffer(s) == 0) {
           return;
         }
@@ -1699,7 +1721,7 @@ void _doReadMoreInput(State s) {
       return;
     }
 
-    throw const BrotliException('No more input');
+    throw const BrotliException('Truncated input');
   }
 
   final readOffset = s.halfOffset << _logHalfSize;
@@ -1874,7 +1896,7 @@ void _copyBytes(State s, Int8List data, int offset, int length) {
     final len = _readInput(s.input, data, offset, length);
 
     if (len <= 0) {
-      throw const BrotliException('Unexpected end of input');
+      throw const BrotliException('Truncated input');
     }
 
     offset += len;

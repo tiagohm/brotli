@@ -46,6 +46,15 @@ This release modernizes the package for Dart 3.
   That error only happened when there were few of them, so it depended on the
   input ([#3](https://github.com/tiagohm/brotli/issues/3)). Truncated streams
   are still rejected.
+- Commands inserting more literals than their meta-block holds are now rejected
+  before decoding them, as in the reference C decoder. Before, up to 16 MiB of
+  invalid data were decoded, and handed to stream listeners, before the error:
+  a 24-byte input was enough. No output is emitted past the end of a
+  meta-block anymore.
+- With a single block type, the block count is now 2^24 as specified by
+  RFC 7932 (instead of 2^28, as in the Java decoder), and running out of it is
+  an error, as in the C decoder, instead of reading a block switch from an
+  empty tree.
 
 ### Improvements
 
@@ -61,6 +70,8 @@ This release modernizes the package for Dart 3.
 - Stricter static analysis, API documentation for every public member, a
   runnable example and a benchmark.
 - Tests run on the Dart VM and in browsers, with JavaScript and WebAssembly.
+- Clearer error messages, named after the error codes of the reference
+  decoders.
 - Ported the test suites of the reference Java decoder: the 46 synthetic
   streams of `SynthTest` (regenerated with `tool/generate_synth_test.dart`),
   plus checksums of the static dictionary and of every transform.
