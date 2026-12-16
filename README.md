@@ -1,8 +1,8 @@
 # Brotli
 
-[![pub package](https://img.shields.io/pub/v/brotli.svg)](https://pub.dev/packages/brotli)
+[![Actively Maintained](https://img.shields.io/badge/Maintenance%20Level-Actively%20Maintained-green.svg)](https://gist.github.com/cheerfulstoic/d107229326a01ff0f333a1d3476e068d)
+[![pub package](https://img.shields.io/pub/v/brotli)](https://pub.dev/packages/brotli)
 [![CI](https://github.com/tiagohm/brotli/actions/workflows/ci.yml/badge.svg)](https://github.com/tiagohm/brotli/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A pure Dart decoder for [Brotli](https://www.rfc-editor.org/rfc/rfc7932)
 compressed data.
