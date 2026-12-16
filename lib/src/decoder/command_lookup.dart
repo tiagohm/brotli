@@ -24,10 +24,8 @@ Int16List _unpackCommandLookupTable() {
   copyLengthOffsets[0] = 2;
 
   for (var i = 0; i < 23; ++i) {
-    insertLengthOffsets[i + 1] =
-        insertLengthOffsets[i] + (1 << _insertLengthNBits[i]);
-    copyLengthOffsets[i + 1] =
-        copyLengthOffsets[i] + (1 << _copyLengthNBits[i]);
+    insertLengthOffsets[i + 1] = insertLengthOffsets[i] + (1 << _insertLengthNBits[i]);
+    copyLengthOffsets[i + 1] = copyLengthOffsets[i] + (1 << _copyLengthNBits[i]);
   }
 
   for (var cmdCode = 0; cmdCode < 704; ++cmdCode) {
@@ -39,17 +37,13 @@ Int16List _unpackCommandLookupTable() {
       distanceContextOffset = 0;
     }
 
-    final insertCode =
-        (((0x29850 >> (rangeIdx * 2)) & 0x3) << 3) | ((cmdCode >> 3) & 7);
+    final insertCode = (((0x29850 >> (rangeIdx * 2)) & 0x3) << 3) | ((cmdCode >> 3) & 7);
     final copyCode = (((0x26244 >> (rangeIdx * 2)) & 0x3) << 3) | (cmdCode & 7);
     final copyLengthOffset = copyLengthOffsets[copyCode];
-    final distanceContext =
-        distanceContextOffset +
-        (copyLengthOffset > 4 ? 3 : copyLengthOffset - 2);
+    final distanceContext = distanceContextOffset + (copyLengthOffset > 4 ? 3 : copyLengthOffset - 2);
     final index = cmdCode * 4;
 
-    cmdLookup[index + 0] =
-        _insertLengthNBits[insertCode] | (_copyLengthNBits[copyCode] << 8);
+    cmdLookup[index + 0] = _insertLengthNBits[insertCode] | (_copyLengthNBits[copyCode] << 8);
     cmdLookup[index + 1] = insertLengthOffsets[insertCode];
     cmdLookup[index + 2] = copyLengthOffsets[copyCode];
     cmdLookup[index + 3] = distanceContext;

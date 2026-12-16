@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:brotli/brotli.dart';
@@ -35,5 +36,10 @@ void _decodeSample() {
   stdout.writeln('${bytes.length} bytes: $bytes');
 
   // ...or straight into a string.
-  stdout.writeln(brotli.decodeToString(compressed)); // UTF-8 by default.
+  final text = brotli.decodeToString(compressed); // UTF-8 by default.
+  stdout.writeln(text);
+
+  // And compress it again.
+  final encoded = brotli.encode(utf8.encode(text * 10));
+  stdout.writeln('${text.length * 10} characters compressed to ${encoded.length} bytes');
 }

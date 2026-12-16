@@ -17,19 +17,9 @@ final Int32List dictionaryOffsets = Int32List(32);
 final Int32List dictionarySizeBits = Int32List(32);
 
 /// Dictionary data.
-final Int8List dictionaryData = _unpackDictionaryData(
-  _data0,
-  _data1,
-  _skipFlip,
-  _sizeBitsData,
-);
+final Int8List dictionaryData = _unpackDictionaryData(_data0, _data1, _skipFlip, _sizeBitsData);
 
-Int8List _unpackDictionaryData(
-  String data0,
-  String data1,
-  String skipFlip,
-  String sizeBitsData,
-) {
+Int8List _unpackDictionaryData(String data0, String data1, String skipFlip, String sizeBitsData) {
   final dictionary = Int8List(122784);
   final dict = _toUsAsciiBytes(data0 + data1);
 

@@ -1,0 +1,363 @@
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:brotli/brotli.dart';
+import 'package:brotli/src/decoder/decode.dart';
+import 'package:test/test.dart';
+
+import 'support/assets.dart';
+import 'support/encoder_fixtures.dart';
+
+// The fixtures are outputs of the reference C encoder (libbrotlienc 1.2.0),
+// listed in support/encoder_fixtures.dart.
+const _fixtures = oneShotFixtures;
+
+// Inputs of more than 1 MB, round-tripped in fewer configurations on the web,
+// where they take seconds each.
+const _largeTexts = {'bible', 'E.coli', 'world192'};
+
+const _isWeb = bool.fromEnvironment('dart.library.js_interop');
+
+// Inputs that are only round-tripped.
+const _texts = [
+  '16k_minus_one',
+  'allbytevalues_16k',
+  'allbytevalues_twice',
+  'bible',
+  'buffer_sized_chunks',
+  'E.coli',
+  'monkey',
+  'x10y10',
+  'xyzzy',
+];
+
+void main() {
+  late Map<String, Uint8List> assets;
+
+  setUpAll(() async {
+    assets = await loadAssets([
+      for (final MapEntry(key: name, value: configs) in _fixtures.entries) ...[
+        '$name.txt',
+        for (final (q, w) in configs) 'encoded/$name.q$q.w$w.br',
+      ],
+      for (final name in _texts) '$name.txt',
+      for (final q in [0, 1]) ...['encoded/zeros.q$q.w22.br', 'encoded/alice.flushed.q$q.w16.br'],
+    ]);
+  });
+
+  group('output of the reference encoder', () {
+    for (final MapEntry(key: name, value: configs) in _fixtures.entries) {
+      for (final (quality, windowBits) in configs) {
+        test('$name, quality $quality, window $windowBits', () {
+          final encoder = BrotliEncoder(quality: quality, windowBits: windowBits);
+
+          expect(encoder.convert(assets['$name.txt']!), assets['encoded/$name.q$quality.w$windowBits.br']);
+        });
+      }
+    }
+
+    test('a run of zeros', () {
+      for (final quality in [0, 1]) {
+        expect(
+          BrotliEncoder(quality: quality).convert(Uint8List(zerosLength)),
+          assets['encoded/zeros.q$quality.w22.br'],
+          reason: 'quality $quality',
+        );
+      }
+    });
+
+    test('empty input', () {
+      for (final quality in [0, 1]) {
+        expect(BrotliEncoder(quality: quality).convert(const []), [6]);
+      }
+    });
+
+    test('flushed stream', () {
+      // As `BrotliEncoderCompressStream`, flushed after each of `flushOffsets`,
+      // then finished.
+      final alice = assets['alice.txt']!;
+
+      for (final quality in [0, 1]) {
+        final output = BytesBuilder();
+        final sink = BrotliEncoder(quality: quality, windowBits: 16).startChunkedConversion(_OutputSink(output));
+
+        var start = 0;
+
+        for (final offset in flushOffsets) {
+          sink
+            ..addSlice(alice, start, offset, false)
+            ..flush();
+          start = offset;
+        }
+
+        sink.addSlice(alice, start, alice.length, true);
+
+        expect(output.takeBytes(), assets['encoded/alice.flushed.q$quality.w16.br'], reason: 'quality $quality');
+      }
+    });
+  });
+
+  group('round trip', () {
+    for (final name in [..._fixtures.keys, ..._texts]) {
+      test(name, () {
+        final input = assets['$name.txt']!;
+
+        for (final quality in [0, 1]) {
+          for (final windowBits in _isWeb && _largeTexts.contains(name) ? [22] : [10, 16, 22, 24]) {
+            final encoded = BrotliEncoder(quality: quality, windowBits: windowBits).convert(input);
+
+            expect(brotli.decode(encoded), input, reason: 'quality $quality, window $windowBits');
+          }
+        }
+      });
+    }
+
+    test('random bytes of every length up to 300', () {
+      final random = Random(7);
+
+      for (var length = 0; length <= 300; length++) {
+        final input = Uint8List.fromList([for (var i = 0; i < length; i++) random.nextInt(length % 7 + 1)]);
+
+        for (final quality in [0, 1]) {
+          expect(
+            brotli.decode(BrotliEncoder(quality: quality).convert(input)),
+            input,
+            reason: 'length $length, quality $quality',
+          );
+        }
+      }
+    });
+
+    test('a List<int> that is not a Uint8List', () {
+      final input = List<int>.generate(5000, (i) => i * 7 % 13);
+
+      expect(brotli.decode(brotli.encode(input)), input);
+    });
+  });
+
+  group('chunked conversion', () {
+    test('gives the same output however the input is split', () {
+      final input = assets['alice.txt']!;
+      final random = Random(3);
+
+      for (final quality in [0, 1]) {
+        for (final windowBits in [10, 16]) {
+          final encoder = BrotliEncoder(quality: quality, windowBits: windowBits);
+          final expected = _encodeInChunks(encoder, input, [input.length]);
+
+          for (final sizes in [
+            [1],
+            [1000],
+            [1 << windowBits],
+            [(1 << windowBits) + 1],
+            [for (var i = 0; i < 20; i++) 1 + random.nextInt(5000)],
+          ]) {
+            expect(
+              _encodeInChunks(encoder, input, sizes),
+              expected,
+              reason:
+                  'quality $quality, window $windowBits, chunks '
+                  '${sizes.take(3)}',
+            );
+          }
+
+          expect(brotli.decode(expected), input);
+        }
+      }
+    });
+
+    test('transforms a stream', () async {
+      final input = assets['alice.txt']!;
+      final chunks = [for (var i = 0; i < input.length; i += 10000) input.sublist(i, min(i + 10000, input.length))];
+      final encoded = await Stream<List<int>>.fromIterable(
+        chunks,
+      ).transform(const BrotliEncoder()).expand<int>((chunk) => chunk).toList();
+
+      expect(brotli.decode(encoded), input);
+      expect(await Stream.value(encoded).transform(brotli.decoder).expand((c) => c).toList(), input);
+    });
+
+    test('flush makes everything added so far decodable', () {
+      final input = assets['alice.txt']!;
+
+      for (final quality in [0, 1]) {
+        final decoded = BytesBuilder();
+        final decoder = StreamDecoder(decoded.add);
+        final sink = BrotliEncoder(quality: quality).startChunkedConversion(_CallbackSink(decoder.add));
+
+        for (final end in [1, 100, 5000, 5001, 80000, input.length]) {
+          sink
+            ..addSlice(input, decoded.length, end, false)
+            ..flush();
+
+          expect(decoded.toBytes(), input.sublist(0, end), reason: 'quality $quality, after $end bytes');
+        }
+
+        sink.close();
+        decoder.close();
+
+        expect(decoder.isDone, isTrue);
+      }
+    });
+
+    test('flushing an empty or already flushed stream is valid', () {
+      final output = BytesBuilder();
+      final sink = const BrotliEncoder().startChunkedConversion(_OutputSink(output));
+
+      sink
+        ..flush()
+        ..flush()
+        ..add(utf8.encode('hello'))
+        ..flush()
+        ..flush()
+        ..close();
+
+      expect(utf8.decode(brotli.decode(output.takeBytes())), 'hello');
+    });
+
+    test('accepts chunks that are not Uint8List', () {
+      final input = assets['alice.txt']!;
+      const encoder = BrotliEncoder(quality: 0, windowBits: 10);
+      final expected = _encodeInChunks(encoder, input, [input.length]);
+
+      for (final size in [1, 700, 1024, 5000]) {
+        final output = BytesBuilder();
+        final sink = encoder.startChunkedConversion(_OutputSink(output));
+
+        for (var i = 0; i < input.length; i += size) {
+          // Growable lists, mixed with Uint8List ones.
+          final chunk = input.sublist(i, min(i + size, input.length));
+          sink.add(i.isEven ? chunk.toList() : chunk);
+        }
+
+        sink.close();
+
+        expect(output.takeBytes(), expected, reason: 'chunks of $size bytes');
+      }
+    });
+
+    test('stops for good after the output sink throws', () {
+      final input = assets['alice.txt']!;
+      final output = _FailingSink(failAt: 2);
+      final sink = const BrotliEncoder(windowBits: 16).startChunkedConversion(output);
+
+      // alice.txt is more than two blocks of 64 KiB: the second one fails.
+      expect(() => sink.add(input), throwsStateError);
+      expect(output.adds, 2);
+
+      expect(() => sink.add(input), throwsStateError);
+      expect(sink.flush, throwsStateError);
+
+      // Closing still closes the output sink, without writing to it.
+      sink.close();
+
+      expect(output.adds, 2);
+      expect(output.closeCount, 1);
+    });
+
+    test('closes the output sink, once', () {
+      final output = _OutputSink(BytesBuilder());
+      final sink = const BrotliEncoder().startChunkedConversion(output)
+        ..close()
+        ..close();
+
+      expect(output.closeCount, 1);
+      expect(() => sink.add([1]), throwsStateError);
+      expect(sink.flush, throwsStateError);
+    });
+  });
+
+  group('parameters', () {
+    test('qualities that are not supported yet are rejected', () {
+      for (var quality = 2; quality <= 11; quality++) {
+        final encoder = BrotliEncoder(quality: quality);
+
+        expect(() => encoder.convert([1]), throwsUnsupportedError);
+        expect(() => encoder.startChunkedConversion(_OutputSink(BytesBuilder())), throwsUnsupportedError);
+      }
+    });
+
+    test('out of range values are rejected', () {
+      for (final encoder in const [
+        BrotliEncoder(quality: -1),
+        BrotliEncoder(quality: 12),
+        BrotliEncoder(windowBits: 9),
+        BrotliEncoder(windowBits: 25),
+      ]) {
+        expect(() => encoder.convert([1]), throwsRangeError);
+      }
+    });
+
+    test('the window size is in the stream header', () {
+      // At qualities 0 and 1, the header declares at least 18 bits.
+      for (final (windowBits, header) in [(10, 18), (18, 18), (24, 24)]) {
+        final encoded = BrotliEncoder(windowBits: windowBits).convert(Uint8List(100));
+
+        expect(encoded[0] & 1, 1);
+        expect(17 + ((encoded[0] >> 1) & 7), header);
+      }
+    });
+  });
+}
+
+Uint8List _encodeInChunks(BrotliEncoder encoder, Uint8List input, List<int> sizes) {
+  final output = BytesBuilder();
+  final sink = encoder.startChunkedConversion(_OutputSink(output));
+  var position = 0;
+
+  for (var i = 0; position < input.length; i++) {
+    final end = min(position + sizes[i % sizes.length], input.length);
+
+    sink.addSlice(input, position, end, false);
+    position = end;
+  }
+
+  sink.close();
+
+  return output.takeBytes();
+}
+
+final class _OutputSink implements Sink<List<int>> {
+  _OutputSink(this._output);
+
+  final BytesBuilder _output;
+  int closeCount = 0;
+
+  @override
+  void add(List<int> data) => _output.add(data);
+
+  @override
+  void close() => closeCount++;
+}
+
+final class _CallbackSink implements Sink<List<int>> {
+  _CallbackSink(this._onData);
+
+  final void Function(List<int> data) _onData;
+
+  @override
+  void add(List<int> data) => _onData(data);
+
+  @override
+  void close() {}
+}
+
+/// A sink whose [failAt]-th call to [add] throws.
+final class _FailingSink implements Sink<List<int>> {
+  _FailingSink({required this.failAt});
+
+  final int failAt;
+  int adds = 0;
+  int closeCount = 0;
+
+  @override
+  void add(List<int> data) {
+    if (++adds == failAt) {
+      throw StateError('The connection is closed');
+    }
+  }
+
+  @override
+  void close() => closeCount++;
+}

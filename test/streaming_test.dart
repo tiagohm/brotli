@@ -47,8 +47,7 @@ void main() {
       for (final quality in _flushOffsets.keys) 'flushed_q$quality.br',
       'alice.large_window.q5.br',
       'alice.window10.q5.br',
-      for (var quality = 0; quality <= 11; quality++)
-        'mussum_ipsum.$quality.br',
+      for (var quality = 0; quality <= 11; quality++) 'mussum_ipsum.$quality.br',
       'mussum_ipsum.txt',
     ]);
   });
@@ -69,11 +68,7 @@ void main() {
           [65536],
           [for (var i = 0; i < 100; i++) 1 + random.nextInt(1000)],
         ]) {
-          expect(
-            _decodeInChunks(input, sizes),
-            expected,
-            reason: 'chunk sizes: ${sizes.take(5)}',
-          );
+          expect(_decodeInChunks(input, sizes), expected, reason: 'chunk sizes: ${sizes.take(5)}');
         }
       });
     }
@@ -89,18 +84,12 @@ void main() {
     });
 
     test('small window', () {
-      expect(
-        _decodeInChunks(assets['alice.window10.q5.br']!, [1, 2, 3]),
-        assets['alice.txt'],
-      );
+      expect(_decodeInChunks(assets['alice.window10.q5.br']!, [1, 2, 3]), assets['alice.txt']);
     });
 
     test('large window', () {
       expect(
-        _decodeInChunks(assets['alice.large_window.q5.br']!, [
-          5,
-          300,
-        ], decoder: const BrotliDecoder(largeWindow: true)),
+        _decodeInChunks(assets['alice.large_window.q5.br']!, [5, 300], decoder: const BrotliDecoder(largeWindow: true)),
         assets['alice.txt'],
       );
     });
@@ -110,23 +99,13 @@ void main() {
         0xa1, 0xa8, 0x00, 0xc0, 0x2f, 0x01, 0x10, //
         0xc4, 0x44, 0x09, 0x00, //
       ];
-      final decoder = BrotliDecoder(
-        compoundDictionary: ascii.encode('Kot lomom kolol slona!'),
-      );
+      final decoder = BrotliDecoder(compoundDictionary: ascii.encode('Kot lomom kolol slona!'));
 
-      expect(
-        ascii.decode(
-          _decodeInChunks(Uint8List.fromList(input), [1], decoder: decoder),
-        ),
-        'Kot lomom kolol slona!',
-      );
+      expect(ascii.decode(_decodeInChunks(Uint8List.fromList(input), [1], decoder: decoder)), 'Kot lomom kolol slona!');
     });
 
     test('empty chunks', () {
-      expect(
-        _decodeInChunks(assets['monkey.br']!, [0, 1, 0, 0, 5]),
-        assets['monkey.txt'],
-      );
+      expect(_decodeInChunks(assets['monkey.br']!, [0, 1, 0, 0, 5]), assets['monkey.txt']);
     });
   });
 
@@ -152,17 +131,14 @@ void main() {
       expect(decoder.isClosed, isTrue);
     });
 
-    for (final MapEntry(key: quality, value: offsets)
-        in _flushOffsets.entries) {
+    for (final MapEntry(key: quality, value: offsets) in _flushOffsets.entries) {
       test('includes everything before a flush (quality $quality)', () {
         final input = assets['flushed_q$quality.br']!;
         final text = assets['alice.txt']!;
 
         for (final byteByByte in [false, true]) {
           final output = BytesBuilder();
-          final sink = brotli.decoder.startChunkedConversion(
-            _OutputSink(output),
-          );
+          final sink = brotli.decoder.startChunkedConversion(_OutputSink(output));
           var position = 0;
           var expectedLength = 0;
 
@@ -195,9 +171,7 @@ void main() {
     test('is emitted in chunks of at most 16 KiB that can be kept', () {
       final chunks = <List<int>>[];
       final input = assets['bible.br']!;
-      final sink = brotli.decoder.startChunkedConversion(
-        ChunkedConversionSink<List<int>>.withCallback(chunks.addAll),
-      );
+      final sink = brotli.decoder.startChunkedConversion(ChunkedConversionSink<List<int>>.withCallback(chunks.addAll));
 
       for (var i = 0; i < input.length; i += 1000) {
         sink.addSlice(input, i, min(i + 1000, input.length), false);
@@ -246,9 +220,7 @@ void main() {
       final input = assets['alice.br']!;
 
       for (final end in [0, 1, 2, 100, input.length ~/ 2, input.length - 1]) {
-        final sink = brotli.decoder.startChunkedConversion(
-          ChunkedConversionSink<List<int>>.withCallback((_) {}),
-        );
+        final sink = brotli.decoder.startChunkedConversion(ChunkedConversionSink<List<int>>.withCallback((_) {}));
 
         sink.addSlice(input, 0, end, false);
 
@@ -258,15 +230,9 @@ void main() {
 
     test('that ends too early is reported by decoded streams', () {
       final input = assets['alice.br']!;
-      final stream = Stream<List<int>>.fromIterable([
-        input.sublist(0, 1000),
-        input.sublist(1000, 2000),
-      ]);
+      final stream = Stream<List<int>>.fromIterable([input.sublist(0, 1000), input.sublist(1000, 2000)]);
 
-      expect(
-        stream.transform(brotli.decoder).drain<void>(),
-        throwsA(isA<BrotliException>()),
-      );
+      expect(stream.transform(brotli.decoder).drain<void>(), throwsA(isA<BrotliException>()));
     });
 
     test('that ends too early ends decoded streams after the error', () async {
@@ -274,9 +240,9 @@ void main() {
       final errors = <Object>[];
       final done = Completer<void>();
 
-      Stream<List<int>>.fromIterable([input.sublist(0, 1000)])
-          .transform(brotli.decoder)
-          .listen((_) {}, onError: errors.add, onDone: done.complete);
+      Stream<List<int>>.fromIterable([
+        input.sublist(0, 1000),
+      ]).transform(brotli.decoder).listen((_) {}, onError: errors.add, onDone: done.complete);
 
       await done.future;
 
@@ -288,19 +254,11 @@ void main() {
       // The window size code of a large window, which is not enabled.
       input[0] = 0x11;
 
-      final sink = brotli.decoder.startChunkedConversion(
-        ChunkedConversionSink<List<int>>.withCallback((_) {}),
-      );
+      final sink = brotli.decoder.startChunkedConversion(ChunkedConversionSink<List<int>>.withCallback((_) {}));
 
       expect(
         () => sink.addSlice(input, 0, 10, false),
-        throwsA(
-          isA<BrotliException>().having(
-            (e) => e.message,
-            'message',
-            contains('large window'),
-          ),
-        ),
+        throwsA(isA<BrotliException>().having((e) => e.message, 'message', contains('large window'))),
       );
     });
 
@@ -309,9 +267,7 @@ void main() {
       input[0] = 0x11;
 
       final errors = <Object>[];
-      final sink = brotli.decoder.startChunkedConversion(
-        ChunkedConversionSink<List<int>>.withCallback((_) {}),
-      );
+      final sink = brotli.decoder.startChunkedConversion(ChunkedConversionSink<List<int>>.withCallback((_) {}));
 
       try {
         sink.addSlice(input, 0, 10, false);
@@ -375,8 +331,7 @@ void main() {
       // same output, or fail as well.
       final random = Random(42);
       final sources = [
-        for (final name in ['alice', 'monkey', 'random', 'ukkonooa', 'x'])
-          assets['$name.br']!,
+        for (final name in ['alice', 'monkey', 'random', 'ukkonooa', 'x']) assets['$name.br']!,
         assets['flushed_q5.br']!,
         assets['mussum_ipsum.1.br']!,
       ];
@@ -395,9 +350,7 @@ void main() {
             break;
         }
 
-        final end = random.nextBool()
-            ? input.length
-            : random.nextInt(input.length);
+        final end = random.nextBool() ? input.length : random.nextInt(input.length);
         final data = Uint8List.sublistView(input, 0, end);
         final maxChunk = [1, 5, 100, 5000][random.nextInt(4)];
 
@@ -409,15 +362,10 @@ void main() {
           failures++;
         }
 
-        final sizes = [
-          for (var k = 0; k < 50; k++) 1 + random.nextInt(maxChunk),
-        ];
+        final sizes = [for (var k = 0; k < 50; k++) 1 + random.nextInt(maxChunk)];
 
         if (expected == null) {
-          expect(
-            () => _decodeInChunks(data, sizes),
-            throwsA(isA<BrotliException>()),
-          );
+          expect(() => _decodeInChunks(data, sizes), throwsA(isA<BrotliException>()));
         } else {
           expect(_decodeInChunks(data, sizes), expected);
         }
@@ -431,11 +379,7 @@ void main() {
 
 /// Decodes [input] with a chunked conversion sink of [decoder], adding it in
 /// chunks whose sizes are [sizes], repeated.
-Uint8List _decodeInChunks(
-  Uint8List input,
-  List<int> sizes, {
-  BrotliDecoder decoder = const BrotliDecoder(),
-}) {
+Uint8List _decodeInChunks(Uint8List input, List<int> sizes, {BrotliDecoder decoder = const BrotliDecoder()}) {
   final output = BytesBuilder();
   final sink = decoder.startChunkedConversion(_OutputSink(output));
   var position = 0;

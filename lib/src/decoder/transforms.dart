@@ -169,11 +169,7 @@ int transformDictionaryWord(
           final c2 = dst[shiftOffset + 2];
           final c3 = dst[shiftOffset + 3];
 
-          scalar +=
-              (c3 & 0x3F) |
-              ((c2 & 0x3F) << 6) |
-              ((c1 & 0x3F) << 12) |
-              ((c0 & 0x07) << 18);
+          scalar += (c3 & 0x3F) | ((c2 & 0x3F) << 6) | ((c1 & 0x3F) << 12) | ((c0 & 0x07) << 18);
 
           dst[shiftOffset] = 0xF0 | ((scalar >> 18) & 0x07);
           dst[shiftOffset + 1] = (c1 & 0xC0) | ((scalar >> 12) & 0x3F);

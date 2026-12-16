@@ -11822,11 +11822,7 @@ void main() {
   });
 }
 
-void _checkSynth(
-  List<int> compressed, {
-  required bool expectSuccess,
-  required String expectedOutput,
-}) {
+void _checkSynth(List<int> compressed, {required bool expectSuccess, required String expectedOutput}) {
   if (expectSuccess) {
     // Each character of the expected output stands for one byte.
     expect(brotli.decode(compressed), expectedOutput.codeUnits);

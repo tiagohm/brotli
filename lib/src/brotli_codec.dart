@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'brotli_encoder.dart';
 import 'decoder/decode.dart';
 import 'exception.dart';
 
@@ -9,6 +10,7 @@ import 'exception.dart';
 ///
 /// ```dart
 /// final bytes = brotli.decode(compressed);
+/// final compressed = brotli.encode(bytes);
 /// ```
 const brotli = BrotliCodec();
 
@@ -18,13 +20,17 @@ const brotli = BrotliCodec();
 /// the top-level [brotli] constant.
 Uint8List brotliDecode(List<int> data) => brotli.decode(data);
 
-/// A [Codec] that decompresses [Brotli](https://www.rfc-editor.org/rfc/rfc7932)
-/// data.
+/// Compresses [data] with Brotli, at the default quality.
 ///
-/// Only decoding is supported: [encoder] (and therefore [encode]) throws an
-/// [UnsupportedError].
+/// Shorthand for `brotli.encode(data)`, useful when a local variable shadows
+/// the top-level [brotli] constant.
+Uint8List brotliEncode(List<int> data) => brotli.encode(data);
+
+/// A [Codec] that decompresses and compresses
+/// [Brotli](https://www.rfc-editor.org/rfc/rfc7932) data.
 ///
-/// Decoding errors are reported as a [BrotliException].
+/// Decoding errors are reported as a [BrotliException]. See [BrotliEncoder]
+/// for the encoding levels supported.
 final class BrotliCodec extends Codec<List<int>, List<int>> {
   /// Creates a Brotli codec.
   ///
@@ -32,10 +38,25 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
   /// dictionary, which must be the same one used during compression.
   ///
   /// Set [largeWindow] to accept streams that use a large window.
+  ///
+  /// [quality] and [windowBits] are the parameters of the [encoder]: see
+  /// [BrotliEncoder.quality] and [BrotliEncoder.windowBits].
   const BrotliCodec({
     this.compoundDictionary = const [],
     this.largeWindow = false,
+    this.quality = BrotliEncoder.defaultQuality,
+    this.windowBits = BrotliEncoder.defaultWindowBits,
   });
+
+  /// The compression level of the [encoder].
+  ///
+  /// See [BrotliEncoder.quality].
+  final int quality;
+
+  /// The window size of the [encoder], as the base-2 logarithm.
+  ///
+  /// See [BrotliEncoder.windowBits].
+  final int windowBits;
 
   /// The custom dictionary used for decoding, or an empty list if none.
   final List<int> compoundDictionary;
@@ -49,15 +70,16 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
   final bool largeWindow;
 
   @override
-  BrotliDecoder get decoder => BrotliDecoder(
-    compoundDictionary: compoundDictionary,
-    largeWindow: largeWindow,
-  );
+  BrotliDecoder get decoder => BrotliDecoder(compoundDictionary: compoundDictionary, largeWindow: largeWindow);
 
-  /// Always throws an [UnsupportedError]: this package only decodes Brotli.
   @override
-  Converter<List<int>, List<int>> get encoder =>
-      throw UnsupportedError('Brotli encoding is not supported');
+  BrotliEncoder get encoder => BrotliEncoder(quality: quality, windowBits: windowBits);
+
+  /// Compresses [input] into a complete Brotli stream.
+  ///
+  /// See [BrotliEncoder.convert].
+  @override
+  Uint8List encode(List<int> input) => encoder.convert(input);
 
   /// Decodes the Brotli-compressed [encoded] bytes.
   ///
@@ -74,16 +96,13 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
   /// Throws a [BrotliException] if [encoded] is not valid Brotli data, and a
   /// [FormatException] if the decompressed bytes are not valid for
   /// [encoding].
-  String decodeToString(List<int> encoded, {Encoding encoding = utf8}) =>
-      encoding.decode(decode(encoded));
+  String decodeToString(List<int> encoded, {Encoding encoding = utf8}) => encoding.decode(decode(encoded));
 
   /// Decodes a stream of Brotli-compressed bytes into a [String], using
   /// [encoding] (which defaults to [utf8]) to interpret the decompressed
   /// bytes.
-  Future<String> decodeStream(
-    Stream<List<int>> data, {
-    Encoding encoding = utf8,
-  }) => encoding.decodeStream(decoder.bind(data));
+  Future<String> decodeStream(Stream<List<int>> data, {Encoding encoding = utf8}) =>
+      encoding.decodeStream(decoder.bind(data));
 }
 
 /// A [Converter] that decompresses Brotli data.
@@ -109,10 +128,7 @@ final class BrotliDecoder extends Converter<List<int>, List<int>> {
   /// Creates a Brotli decoder.
   ///
   /// See [BrotliCodec.compoundDictionary] and [BrotliCodec.largeWindow].
-  const BrotliDecoder({
-    this.compoundDictionary = const [],
-    this.largeWindow = false,
-  });
+  const BrotliDecoder({this.compoundDictionary = const [], this.largeWindow = false});
 
   /// The custom dictionary used for decoding, or an empty list if none.
   final List<int> compoundDictionary;
@@ -126,15 +142,11 @@ final class BrotliDecoder extends Converter<List<int>, List<int>> {
   ///
   /// Throws a [BrotliException] if [input] is not valid Brotli data.
   @override
-  Uint8List convert(List<int> input) => decodeBytes(
-    input,
-    compoundDictionary: compoundDictionary,
-    largeWindow: largeWindow,
-  );
+  Uint8List convert(List<int> input) =>
+      decodeBytes(input, compoundDictionary: compoundDictionary, largeWindow: largeWindow);
 
   @override
-  ByteConversionSink startChunkedConversion(Sink<List<int>> sink) =>
-      _BrotliDecoderSink(sink, this);
+  ByteConversionSink startChunkedConversion(Sink<List<int>> sink) => _BrotliDecoderSink(sink, this);
 }
 
 final class _BrotliDecoderSink implements ByteConversionSink {

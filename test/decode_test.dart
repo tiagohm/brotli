@@ -102,27 +102,19 @@ void main() {
     // dictionary makes the copy start past its first byte.
     test('can be larger than 256 bytes', () {
       // Bigger dictionaries are split in more than 256 blocks to be looked up.
-      final codec = BrotliCodec(
-        compoundDictionary: ascii.encode('${'-' * 5000}Kot lomom kolol slona!'),
-      );
+      final codec = BrotliCodec(compoundDictionary: ascii.encode('${'-' * 5000}Kot lomom kolol slona!'));
 
       expect(codec.decodeToString(input), 'Kot lomom kolol slona!');
     });
 
     test('can be any List<int>', () {
-      final codec = BrotliCodec(
-        compoundDictionary: 'Kot lomom kolol slona!'.codeUnits,
-      );
+      final codec = BrotliCodec(compoundDictionary: 'Kot lomom kolol slona!'.codeUnits);
 
       expect(codec.decodeToString(input), 'Kot lomom kolol slona!');
     });
 
     test('is copied from the right offset', () {
-      final codec = BrotliCodec(
-        compoundDictionary: ascii.encode(
-          'A longer prefix. Kot lomom kolol slona!',
-        ),
-      );
+      final codec = BrotliCodec(compoundDictionary: ascii.encode('A longer prefix. Kot lomom kolol slona!'));
 
       expect(codec.decodeToString(input), 'Kot lomom kolol slona!');
     });
@@ -130,9 +122,7 @@ void main() {
     // The reference Java decoder rejects copies that don't reach the end of
     // the dictionary, and accepts those that run past it.
     group('bounds', () {
-      final dictionary = ascii.encode(
-        '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz',
-      );
+      final dictionary = ascii.encode('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz');
 
       test('allow copies ending before the end of the dictionary', () {
         // `input` with a longer distance: copies 22 bytes from offset 24.
@@ -158,11 +148,7 @@ void main() {
   group('large window header', () {
     const codec = BrotliCodec(largeWindow: true);
     final invalidWindowBits = throwsA(
-      isA<BrotliException>().having(
-        (e) => e.message,
-        'message',
-        "Invalid 'windowBits' code",
-      ),
+      isA<BrotliException>().having((e) => e.message, 'message', "Invalid 'windowBits' code"),
     );
 
     test('rejects the reserved bit', () {

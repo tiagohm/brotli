@@ -33,24 +33,16 @@ void main() {
     });
 
     test('decodeToString uses the given encoding', () {
-      expect(
-        brotli.decodeToString(_hello, encoding: latin1),
-        latin1.decode(utf8.encode(_helloText)),
-      );
+      expect(brotli.decodeToString(_hello, encoding: latin1), latin1.decode(utf8.encode(_helloText)));
     });
 
     test('decodeToString throws for bytes invalid in the encoding', () {
       // "¡Olá!" isn't ASCII.
-      expect(
-        () => brotli.decodeToString(_hello, encoding: ascii),
-        throwsFormatException,
-      );
+      expect(() => brotli.decodeToString(_hello, encoding: ascii), throwsFormatException);
     });
 
     test('decodeStream uses UTF-8 by default', () async {
-      final output = await brotli.decodeStream(
-        Stream.fromIterable([_hello.sublist(0, 10), _hello.sublist(10)]),
-      );
+      final output = await brotli.decodeStream(Stream.fromIterable([_hello.sublist(0, 10), _hello.sublist(10)]));
 
       expect(output, _helloText);
     });
@@ -59,9 +51,27 @@ void main() {
       expect(utf8.fuse(brotli).decode(_hello), _helloText);
     });
 
-    test('does not support encoding', () {
-      expect(() => brotli.encoder, throwsUnsupportedError);
-      expect(() => brotli.encode(const [1, 2, 3]), throwsUnsupportedError);
+    test('encodes', () {
+      final encoded = brotli.encode(utf8.encode(_helloText));
+
+      expect(encoded, isA<Uint8List>());
+      expect(brotli.decodeToString(encoded), _helloText);
+      expect(brotliEncode(utf8.encode(_helloText)), encoded);
+    });
+
+    test('passes its encoding parameters to the encoder', () {
+      const codec = BrotliCodec(quality: 0, windowBits: 16);
+
+      expect(codec.encoder.quality, 0);
+      expect(codec.encoder.windowBits, 16);
+      expect(brotli.encoder.quality, BrotliEncoder.defaultQuality);
+      expect(brotli.encoder.windowBits, BrotliEncoder.defaultWindowBits);
+    });
+
+    test('round-trips through utf8.fuse', () {
+      final codec = utf8.fuse(brotli);
+
+      expect(codec.decode(codec.encode(_helloText)), _helloText);
     });
   });
 
@@ -71,17 +81,13 @@ void main() {
     });
 
     test('transforms a stream', () async {
-      final output = await Stream.fromIterable([
-        _hello,
-      ]).transform(brotli.decoder).transform(utf8.decoder).join();
+      final output = await Stream.fromIterable([_hello]).transform(brotli.decoder).transform(utf8.decoder).join();
 
       expect(output, _helloText);
     });
 
     test('chunked conversion sink rejects data after close', () {
-      final sink = brotli.decoder.startChunkedConversion(
-        ChunkedConversionSink.withCallback((_) {}),
-      );
+      final sink = brotli.decoder.startChunkedConversion(ChunkedConversionSink.withCallback((_) {}));
 
       sink
         ..add(_hello)
@@ -129,10 +135,7 @@ void main() {
     });
 
     test('do not hide truncated streams', () {
-      expect(
-        () => brotli.decode(_hello.sublist(0, _hello.length - 1)),
-        throwsA(isA<BrotliException>()),
-      );
+      expect(() => brotli.decode(_hello.sublist(0, _hello.length - 1)), throwsA(isA<BrotliException>()));
     });
   });
 
@@ -151,19 +154,14 @@ void main() {
 
     test('are rejected', () {
       expect(brotli.decode(zeroCostLiterals), hasLength(16777216));
-      expect(
-        () => brotli.decode(tooLongInsert),
-        throwsA(isA<BrotliException>()),
-      );
+      expect(() => brotli.decode(tooLongInsert), throwsA(isA<BrotliException>()));
     });
 
     test('are rejected before emitting any output', () async {
       var emitted = 0;
 
       await expectLater(
-        Stream.value(
-          tooLongInsert,
-        ).transform(brotli.decoder).forEach((chunk) => emitted += chunk.length),
+        Stream.value(tooLongInsert).transform(brotli.decoder).forEach((chunk) => emitted += chunk.length),
         throwsA(isA<BrotliException>()),
       );
 
@@ -174,10 +172,7 @@ void main() {
   group('BrotliException', () {
     test('is thrown for invalid input', () {
       expect(() => brotli.decode(const []), throwsA(isA<BrotliException>()));
-      expect(
-        () => brotli.decode(_hello.sublist(0, _hello.length - 2)),
-        throwsA(isA<BrotliException>()),
-      );
+      expect(() => brotli.decode(_hello.sublist(0, _hello.length - 2)), throwsA(isA<BrotliException>()));
     });
 
     test('is a FormatException', () {
@@ -185,17 +180,11 @@ void main() {
     });
 
     test('has a readable toString', () {
-      expect(
-        const BrotliException('Corrupted padding bits').toString(),
-        'BrotliException: Corrupted padding bits',
-      );
+      expect(const BrotliException('Corrupted padding bits').toString(), 'BrotliException: Corrupted padding bits');
     });
 
     test('is reported by decoded streams', () {
-      expect(
-        Stream.fromIterable([const <int>[]]).transform(brotli.decoder).toList(),
-        throwsA(isA<BrotliException>()),
-      );
+      expect(Stream.fromIterable([const <int>[]]).transform(brotli.decoder).toList(), throwsA(isA<BrotliException>()));
     });
   });
 }

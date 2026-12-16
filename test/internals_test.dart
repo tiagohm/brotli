@@ -21,15 +21,7 @@ void main() {
       final output = Int8List(0);
       final input = Int8List.fromList([119, 111, 114, 100]); // "word"
 
-      final length = transformDictionaryWord(
-        output,
-        0,
-        input,
-        0,
-        input.length,
-        rfcTransforms,
-        39,
-      );
+      final length = transformDictionaryWord(output, 0, input, 0, input.length, rfcTransforms, 39);
 
       expect(length, 0);
     });
@@ -38,15 +30,7 @@ void main() {
       final output = Int8List(6);
       final input = Int8List.fromList([113, -61, -90, -32, -92, -86]); // "qæप"
 
-      transformDictionaryWord(
-        output,
-        0,
-        input,
-        0,
-        input.length,
-        rfcTransforms,
-        44,
-      );
+      transformDictionaryWord(output, 0, input, 0, input.length, rfcTransforms, 44);
 
       expect(output, [81, -61, -122, -32, -92, -81]); // "QÆय"
     });
@@ -59,15 +43,7 @@ void main() {
       var offset = 0;
 
       for (var i = 0; i < rfcTransforms.numTransforms; i++) {
-        offset += transformDictionaryWord(
-          output,
-          offset,
-          word,
-          0,
-          word.length,
-          rfcTransforms,
-          i,
-        );
+        offset += transformDictionaryWord(output, offset, word, 0, word.length, rfcTransforms, i);
         output[offset++] = -1;
       }
 
