@@ -653,3 +653,155 @@ void buildAndStoreHuffmanTreeFast(
     }
   }
 }
+
+/// `BrotliOptimizeHuffmanCountsForRle`: changes the population counts of
+/// `counts[0:length]` so that the code lengths of the Huffman code compress
+/// better with run-length codes. [goodForRle] is a buffer of at least
+/// [length] bytes.
+void optimizeHuffmanCountsForRle(int length, Uint32List counts, Uint8List goodForRle) {
+  const streakLimit = 1240;
+  var nonzeroCount = 0;
+
+  for (var i = 0; i < length; i++) {
+    if (counts[i] != 0) {
+      nonzeroCount++;
+    }
+  }
+
+  if (nonzeroCount < 16) {
+    return;
+  }
+
+  while (length != 0 && counts[length - 1] == 0) {
+    length--;
+  }
+
+  if (length == 0) {
+    // All zeros.
+    return;
+  }
+
+  // Now counts[0:length] has no trailing zeros.
+  var nonzeros = 0;
+  var smallestNonzero = 1 << 30;
+
+  for (var i = 0; i < length; i++) {
+    if (counts[i] != 0) {
+      nonzeros++;
+
+      if (smallestNonzero > counts[i]) {
+        smallestNonzero = counts[i];
+      }
+    }
+  }
+
+  if (nonzeros < 5) {
+    // Small histograms are modeled well as they are.
+    return;
+  }
+
+  if (smallestNonzero < 4) {
+    final zeros = length - nonzeros;
+
+    if (zeros < 6) {
+      for (var i = 1; i < length - 1; i++) {
+        if (counts[i - 1] != 0 && counts[i] == 0 && counts[i + 1] != 0) {
+          counts[i] = 1;
+        }
+      }
+    }
+  }
+
+  if (nonzeros < 28) {
+    return;
+  }
+
+  // Mark the counts that can already be encoded with run-length codes: runs
+  // of more than 5 zeros, or of more than 7 equal nonzero counts.
+  goodForRle.fillRange(0, length, 0);
+
+  var symbol = counts[0];
+  var step = 0;
+
+  for (var i = 0; i <= length; i++) {
+    if (i == length || counts[i] != symbol) {
+      if ((symbol == 0 && step >= 5) || (symbol != 0 && step >= 7)) {
+        for (var k = 0; k < step; k++) {
+          goodForRle[i - k - 1] = 1;
+        }
+      }
+
+      step = 1;
+
+      if (i != length) {
+        symbol = counts[i];
+      }
+    } else {
+      step++;
+    }
+  }
+
+  // Replace the counts that lead to more run-length codes, in 24.8 fixed
+  // point.
+  var stride = 0;
+  var limit = 256 * (counts[0] + counts[1] + counts[2]) ~/ 3 + 420;
+  var sum = 0;
+
+  for (var i = 0; i <= length; i++) {
+    // `256 * counts[i] - limit + streakLimit >= 2 * streakLimit` with
+    // unsigned arithmetic, where a negative value wraps around.
+    final deviation = i == length ? 0 : 256 * counts[i] - limit + streakLimit;
+
+    if (i == length ||
+        goodForRle[i] != 0 ||
+        (i != 0 && goodForRle[i - 1] != 0) ||
+        deviation < 0 ||
+        deviation >= 2 * streakLimit) {
+      if (stride >= 4 || (stride >= 3 && sum == 0)) {
+        // The stride must end: collapse it, if it's long enough.
+        var count = (sum + stride ~/ 2) ~/ stride;
+
+        if (count == 0) {
+          count = 1;
+        }
+
+        if (sum == 0) {
+          // Don't make a stride of zeros become ones.
+          count = 0;
+        }
+
+        for (var k = 0; k < stride; k++) {
+          // Not counts[i], which already belongs to the next stride.
+          counts[i - k - 1] = count;
+        }
+      }
+
+      stride = 0;
+      sum = 0;
+
+      if (i < length - 2) {
+        // All interesting strides have a count of at least 4, at least when
+        // non-zeros.
+        limit = 256 * (counts[i] + counts[i + 1] + counts[i + 2]) ~/ 3 + 420;
+      } else if (i < length) {
+        limit = 256 * counts[i];
+      } else {
+        limit = 0;
+      }
+    }
+
+    stride++;
+
+    if (i != length) {
+      sum += counts[i];
+
+      if (stride >= 4) {
+        limit = (256 * sum + stride ~/ 2) ~/ stride;
+      }
+
+      if (stride == 4) {
+        limit += 120;
+      }
+    }
+  }
+}

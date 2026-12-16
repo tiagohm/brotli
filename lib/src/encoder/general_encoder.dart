@@ -8,6 +8,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../decoder/lookup.dart';
 import 'backward_references.dart';
 import 'bit_stream.dart';
 import 'bit_writer.dart';
@@ -15,6 +16,7 @@ import 'command.dart';
 import 'encode.dart';
 import 'fast_log.dart';
 import 'hasher.dart';
+import 'metablock.dart';
 import 'ring_buffer.dart';
 
 /// Below it, there is no block splitting (`MIN_QUALITY_FOR_BLOCK_SPLIT`).
@@ -26,7 +28,46 @@ const _maxNumDelayedSymbols = 0x2FFF;
 
 const _maxInputBlockBits = 24;
 
+/// The literal context mode of qualities below 10 (`CONTEXT_UTF8`).
+const _contextUtf8 = 2;
+
 const _two30 = 0x40000000;
+
+/// The largest quality of the hashers with tags (`BROTLI_MAX_SIMD_QUALITY`).
+const _maxSimdQuality = 6;
+
+const _minQualityForContextModeling = 5;
+const _minQualityForHqContextModeling = 7;
+const _maxStaticContexts = 13;
+
+const _staticContextMapContinuation = [
+  1, 1, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+];
+const _staticContextMapSimpleUtf8 = [
+  0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+];
+const _staticContextMapComplexUtf8 = [
+  11, 11, 12, 12, 0, 0, 0, 0, 1, 1, 9, 9, 2, 2, 2, 2, 1, 1, 1, 1, 8, 3, 3, 3, 1, 1, 1, 1, 2, 2, 2, 2, //
+  8, 4, 4, 4, 8, 7, 4, 4, 8, 0, 0, 0, 3, 3, 3, 3, 5, 5, 10, 5, 5, 5, 10, 5, 6, 6, 6, 6, 6, 6, 6, 6, //
+];
+
+/// `EstimateEntropy`: the Shannon entropy of `population[start:start+size]`
+/// in bits, times its total.
+double _estimateEntropy(Uint32List population, int start, int size) {
+  var total = 0;
+  var result = 0.0;
+
+  for (var i = 0; i < size; i++) {
+    final p = population[start + i];
+
+    total += p;
+    result += p * fastLog2(p);
+  }
+
+  return total * fastLog2(total) - result;
+}
 
 /// `WrapPosition`: positions wrap every 2 GiB after the first 3 GiB.
 int _wrapPosition(int position) {
@@ -81,10 +122,8 @@ final class GeneralEncoder implements StreamEncoder {
   var _lastFlushPos = 0;
 
   // The last two bytes of the last meta-block, for the context of the next
-  // one (used from quality 4).
-  // ignore: unused_field
+  // one.
   var _prevByte = 0;
-  // ignore: unused_field
   var _prevByte2 = 0;
 
   final _commands = Commands();
@@ -236,11 +275,7 @@ final class GeneralEncoder implements StreamEncoder {
     var hasher = _hasher;
 
     if (hasher == null) {
-      hasher = switch (quality) {
-        2 => QuicklyHasher.h2(),
-        3 => QuicklyHasher.h3(),
-        _ => throw UnsupportedError('Brotli quality $quality is not supported yet'),
-      };
+      hasher = _chooseHasher();
       _hasher = hasher;
       _isHasherPrepared = false;
     }
@@ -251,6 +286,168 @@ final class GeneralEncoder implements StreamEncoder {
     }
 
     return hasher;
+  }
+
+  /// `ChooseHasher`, as built with `BROTLI_MAX_SIMD_QUALITY` = 6 (GCC and
+  /// Clang on x86-64), whose hashers with tags serve qualities 5 and 6.
+  Hasher _chooseHasher() {
+    if (quality < 4) {
+      return quality == 2 ? QuicklyHasher.h2() : QuicklyHasher.h3();
+    } else if (quality == 4) {
+      return sizeHint >= (1 << 20) ? QuicklyHasher.h54() : QuicklyHasher.h4();
+    } else if (windowBits <= 16) {
+      return quality < 7
+          ? ForgetfulChainHasher(quality: quality, numBanks: 1, bankBits: 16, numLastDistancesToCheck: 4)
+          : quality < 9
+          ? ForgetfulChainHasher(quality: quality, numBanks: 1, bankBits: 16, numLastDistancesToCheck: 10)
+          : ForgetfulChainHasher(quality: quality, numBanks: 512, bankBits: 9, numLastDistancesToCheck: 16);
+    }
+
+    final numLastDistancesToCheck = quality < 7
+        ? 4
+        : quality < 9
+        ? 10
+        : 16;
+    final is64 = sizeHint >= (1 << 20) && windowBits >= 19;
+
+    return LongestMatchHasher(
+      bucketBits: is64 || quality >= 7 ? 15 : 14,
+      blockBits: quality - 1,
+      numLastDistancesToCheck: numLastDistancesToCheck,
+      is64: is64,
+      hasTags: quality <= _maxSimdQuality,
+    );
+  }
+
+  /// `DecideOverLiteralContextModeling`: the number of literal contexts of
+  /// the meta-block, and the map from the 64 contexts to them.
+  (int, List<int>?) _decideOverLiteralContextModeling(Uint8List data, int startPos, int length, int mask) {
+    if (quality < _minQualityForContextModeling || length < 64) {
+      return (1, null);
+    }
+
+    final complex = _shouldUseComplexStaticContextMap(data, startPos, length, mask);
+
+    if (complex != null) {
+      return complex;
+    }
+
+    // Gather the bigrams of the UTF-8 byte prefixes, over 64-byte strides
+    // every 4 KiB.
+    final endPos = startPos + length;
+    final bigramPrefixHisto = Uint32List(9);
+    const lut = [0, 0, 1, 2];
+
+    for (; startPos + 64 <= endPos; startPos += 4096) {
+      final strideEndPos = startPos + 64;
+      var prev = lut[data[startPos & mask] >> 6] * 3;
+
+      for (var pos = startPos + 1; pos < strideEndPos; pos++) {
+        final literal = data[pos & mask];
+
+        bigramPrefixHisto[prev + lut[literal >> 6]]++;
+        prev = lut[literal >> 6] * 3;
+      }
+    }
+
+    return _chooseContextMap(bigramPrefixHisto);
+  }
+
+  /// `ChooseContextMap`: decides on the prediction ability of the UTF-8
+  /// prefix of the previous byte on the next byte, as Shannon entropy.
+  (int, List<int>?) _chooseContextMap(Uint32List bigramHisto) {
+    final monogramHisto = Uint32List(3);
+    final twoPrefixHisto = Uint32List(6);
+
+    for (var i = 0; i < 9; i++) {
+      monogramHisto[i % 3] += bigramHisto[i];
+      twoPrefixHisto[i % 6] += bigramHisto[i];
+    }
+
+    final entropy = Float64List(4);
+
+    entropy[1] = _estimateEntropy(monogramHisto, 0, 3);
+    entropy[2] = _estimateEntropy(twoPrefixHisto, 0, 3) + _estimateEntropy(twoPrefixHisto, 3, 3);
+
+    for (var i = 0; i < 3; i++) {
+      entropy[3] += _estimateEntropy(bigramHisto, 3 * i, 3);
+    }
+
+    final total = monogramHisto[0] + monogramHisto[1] + monogramHisto[2];
+
+    entropy[0] = 1.0 / total;
+    entropy[1] *= entropy[0];
+    entropy[2] *= entropy[0];
+    entropy[3] *= entropy[0];
+
+    if (quality < _minQualityForHqContextModeling) {
+      // Three context models are a bit slower: not at lower qualities.
+      entropy[3] = entropy[1] * 10;
+    }
+
+    // Context modeling isn't worth it, for faster decoding, if it saves less
+    // than 0.2 bits per symbol.
+    if (entropy[1] - entropy[2] < 0.2 && entropy[1] - entropy[3] < 0.2) {
+      return (1, null);
+    } else if (entropy[2] - entropy[3] < 0.02) {
+      return (2, _staticContextMapSimpleUtf8);
+    } else {
+      return (3, _staticContextMapContinuation);
+    }
+  }
+
+  /// `ShouldUseComplexStaticContextMap`: the static map of 13 contexts, for
+  /// long input, if it reduces the entropy of the first 5 bits of literals.
+  (int, List<int>?)? _shouldUseComplexStaticContextMap(Uint8List data, int startPos, int length, int mask) {
+    if (sizeHint < (1 << 20)) {
+      return null;
+    }
+
+    final endPos = startPos + length;
+    // One histogram over the 5 most significant bits of literals without
+    // context, and one for each context.
+    final combinedHisto = Uint32List(32);
+    final contextHisto = Uint32List(32 * _maxStaticContexts);
+    var total = 0;
+    const lookupOffset = _contextUtf8 << 9;
+
+    for (; startPos + 64 <= endPos; startPos += 4096) {
+      final strideEndPos = startPos + 64;
+      var prev2 = data[startPos & mask];
+      var prev1 = data[(startPos + 1) & mask];
+
+      for (var pos = startPos + 2; pos < strideEndPos; pos++) {
+        final literal = data[pos & mask];
+        final context =
+            _staticContextMapComplexUtf8[contextLookup[lookupOffset + prev1] |
+                contextLookup[lookupOffset + 256 + prev2]];
+
+        total++;
+        combinedHisto[literal >> 3]++;
+        contextHisto[(context << 5) + (literal >> 3)]++;
+        prev2 = prev1;
+        prev1 = literal;
+      }
+    }
+
+    // Multiplied by the inverse, as in C, for the same rounding.
+    final inverse = 1.0 / total;
+    final entropy1 = _estimateEntropy(combinedHisto, 0, 32) * inverse;
+    var entropy2 = 0.0;
+
+    for (var i = 0; i < _maxStaticContexts; i++) {
+      entropy2 += _estimateEntropy(contextHisto, i << 5, 32);
+    }
+
+    entropy2 *= inverse;
+
+    // Tuned on the files of the Silesia corpus: skipped for input that
+    // doesn't compress well, or when it saves less than 0.2 bits per symbol.
+    if (entropy2 > 3.0 || entropy1 - entropy2 < 0.2) {
+      return null;
+    }
+
+    return (_maxStaticContexts, _staticContextMapComplexUtf8);
   }
 
   /// `ExtendLastCommand`: extends the last copy with the input added since,
@@ -490,7 +687,38 @@ final class GeneralEncoder implements StreamEncoder {
         writer,
       );
     } else {
-      throw UnsupportedError('Brotli quality $quality is not supported yet');
+      final (numContexts, staticContextMap) = _decideOverLiteralContextModeling(data, wrappedLastFlushPos, bytes, mask);
+      final mb = buildMetaBlockGreedy(
+        data,
+        wrappedLastFlushPos,
+        mask,
+        _prevByte,
+        _prevByte2,
+        contextLookup,
+        _contextUtf8 << 9,
+        numContexts,
+        staticContextMap,
+        _commands,
+        references.numCommands,
+      );
+
+      optimizeHistograms(dist.alphabetSizeLimit, mb);
+      storeMetaBlock(
+        data,
+        wrappedLastFlushPos,
+        bytes,
+        mask,
+        _prevByte,
+        _prevByte2,
+        isLast,
+        dist,
+        _contextUtf8,
+        contextLookup,
+        _commands,
+        references.numCommands,
+        mb,
+        writer,
+      );
     }
 
     if (bytes + 4 < (writer.position >> 3)) {

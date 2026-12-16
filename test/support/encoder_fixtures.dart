@@ -4,22 +4,33 @@
 
 /// `<name>.q<quality>.w<windowBits>.br`: `test/assets/<name>.txt` compressed
 /// with `BrotliEncoderCompress`, at each (quality, windowBits).
+///
+/// From quality 2, they cover each hasher of the reference encoder: H2, H3
+/// and H4 (qualities 2 to 4), H54 (4, from 1 MB), H40, H41 and H42 (5 to 9,
+/// windows up to 16 bits), H58 and H5 (5 and 6, 7 to 9), and H68 and H6 (the
+/// same, from 1 MB with windows from 19 bits).
 const oneShotFixtures = {
-  'alice': [(0, 22), (1, 22), (0, 10), (1, 10), (1, 18)],
-  'mussum_ipsum': [(0, 22), (1, 22)],
-  'random': [(0, 22), (1, 16), (0, 10)],
-  'x': [(0, 22), (1, 22)],
-  'ukkonooa': [(0, 22), (1, 22)],
-  'unicode': [(0, 16), (1, 16)],
-  '16k_plus_one': [(0, 22), (1, 22)],
-  'world192': [(0, 22)],
+  'alice': [
+    (0, 22), (1, 22), (0, 10), (1, 10), (1, 18), //
+    (2, 22), (3, 22), (4, 22), (5, 22), (6, 22), (7, 22), (8, 22), (9, 22), //
+    (2, 10), (4, 10), (5, 16), (7, 16), (9, 16), (9, 18), //
+  ],
+  'mussum_ipsum': [(0, 22), (1, 22), (2, 22), (3, 22), (4, 22), (5, 22), (6, 22), (7, 22), (8, 22), (9, 22)],
+  'random': [(0, 22), (1, 16), (0, 10), (3, 22), (5, 22), (9, 16)],
+  'x': [(0, 22), (1, 22), (2, 22), (5, 22), (9, 22)],
+  'ukkonooa': [(0, 22), (1, 22), (4, 22), (7, 22)],
+  'unicode': [(0, 16), (1, 16), (4, 16), (5, 22), (6, 16), (7, 22), (9, 22)],
+  '16k_plus_one': [(0, 22), (1, 22), (3, 22), (6, 22)],
+  'world192': [(0, 22), (4, 22), (5, 22), (8, 20)],
 };
 
 /// `zeros.q<quality>.w22.br`: [zerosLength] zero bytes compressed with
-/// `BrotliEncoderCompress`, at qualities 0 and 1.
+/// `BrotliEncoderCompress`, at each of [zerosQualities].
 const zerosLength = 300000;
+const zerosQualities = [0, 1, 2, 4, 5, 9];
 
 /// `alice.flushed.q<quality>.w16.br`: `alice.txt` compressed with
-/// `BrotliEncoderCompressStream` and a 16-bit window, at qualities 0 and 1,
-/// flushed after each of these offsets, then finished.
+/// `BrotliEncoderCompressStream` and a 16-bit window, at each of
+/// [flushQualities], flushed after each of these offsets, then finished.
 const flushOffsets = [1000, 5000, 70000];
+const flushQualities = [0, 1, 2, 3, 4, 5, 7, 9];

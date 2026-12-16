@@ -10,15 +10,7 @@ import 'tables.dart';
 final Float64List _log2Table = Float64List.fromList(Float32List.fromList(log2Table));
 
 /// The position of the highest set bit of [n], which must not be 0.
-int log2FloorNonZero(int n) {
-  var result = 0;
-
-  while ((n >>= 1) != 0) {
-    result++;
-  }
-
-  return result;
-}
+int log2FloorNonZero(int n) => n.bitLength - 1;
 
 /// log2(v), with log2(0) = 0 (`FastLog2`).
 double fastLog2(int v) {

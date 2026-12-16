@@ -19,6 +19,20 @@ const _largeTexts = {'bible', 'E.coli', 'world192'};
 
 const _isWeb = bool.fromEnvironment('dart.library.js_interop');
 
+// The supported qualities.
+const _qualities = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+final _textConfigs = [
+  for (final quality in _qualities)
+    for (final windowBits in [10, 16, 22, 24]) (quality, windowBits),
+];
+
+// From quality 2, encoding takes seconds per MB: large inputs are round-tripped
+// in fewer configurations, more so on the web.
+const _largeTextConfigs = _isWeb
+    ? [(0, 22), (1, 22), (5, 22)]
+    : [(0, 10), (0, 22), (1, 16), (1, 24), (2, 22), (4, 18), (5, 22), (7, 16)];
+
 // Inputs that are only round-tripped.
 const _texts = [
   '16k_minus_one',
@@ -42,7 +56,8 @@ void main() {
         for (final (q, w) in configs) 'encoded/$name.q$q.w$w.br',
       ],
       for (final name in _texts) '$name.txt',
-      for (final q in [0, 1]) ...['encoded/zeros.q$q.w22.br', 'encoded/alice.flushed.q$q.w16.br'],
+      for (final q in zerosQualities) 'encoded/zeros.q$q.w22.br',
+      for (final q in flushQualities) 'encoded/alice.flushed.q$q.w16.br',
     ]);
   });
 
@@ -58,7 +73,7 @@ void main() {
     }
 
     test('a run of zeros', () {
-      for (final quality in [0, 1]) {
+      for (final quality in zerosQualities) {
         expect(
           BrotliEncoder(quality: quality).convert(Uint8List(zerosLength)),
           assets['encoded/zeros.q$quality.w22.br'],
@@ -68,7 +83,7 @@ void main() {
     });
 
     test('empty input', () {
-      for (final quality in [0, 1]) {
+      for (final quality in _qualities) {
         expect(BrotliEncoder(quality: quality).convert(const []), [6]);
       }
     });
@@ -78,7 +93,7 @@ void main() {
       // then finished.
       final alice = assets['alice.txt']!;
 
-      for (final quality in [0, 1]) {
+      for (final quality in flushQualities) {
         final output = BytesBuilder();
         final sink = BrotliEncoder(quality: quality, windowBits: 16).startChunkedConversion(_OutputSink(output));
 
@@ -103,12 +118,10 @@ void main() {
       test(name, () {
         final input = assets['$name.txt']!;
 
-        for (final quality in [0, 1]) {
-          for (final windowBits in _isWeb && _largeTexts.contains(name) ? [22] : [10, 16, 22, 24]) {
-            final encoded = BrotliEncoder(quality: quality, windowBits: windowBits).convert(input);
+        for (final (quality, windowBits) in _largeTexts.contains(name) ? _largeTextConfigs : _textConfigs) {
+          final encoded = BrotliEncoder(quality: quality, windowBits: windowBits).convert(input);
 
-            expect(brotli.decode(encoded), input, reason: 'quality $quality, window $windowBits');
-          }
+          expect(brotli.decode(encoded), input, reason: 'quality $quality, window $windowBits');
         }
       });
     }
@@ -119,7 +132,7 @@ void main() {
       for (var length = 0; length <= 300; length++) {
         final input = Uint8List.fromList([for (var i = 0; i < length; i++) random.nextInt(length % 7 + 1)]);
 
-        for (final quality in [0, 1]) {
+        for (final quality in _qualities) {
           expect(
             brotli.decode(BrotliEncoder(quality: quality).convert(input)),
             input,
@@ -141,7 +154,7 @@ void main() {
       final input = assets['alice.txt']!;
       final random = Random(3);
 
-      for (final quality in [0, 1]) {
+      for (final quality in [0, 1, 2, 4, 5, 9]) {
         for (final windowBits in [10, 16]) {
           final encoder = BrotliEncoder(quality: quality, windowBits: windowBits);
           final expected = _encodeInChunks(encoder, input, [input.length]);
@@ -160,6 +173,11 @@ void main() {
                   'quality $quality, window $windowBits, chunks '
                   '${sizes.take(3)}',
             );
+          }
+
+          if (quality >= 2) {
+            // Below 1 MB, the guessed size of the input changes nothing.
+            expect(expected, encoder.convert(input), reason: 'quality $quality, window $windowBits');
           }
 
           expect(brotli.decode(expected), input);
@@ -181,7 +199,7 @@ void main() {
     test('flush makes everything added so far decodable', () {
       final input = assets['alice.txt']!;
 
-      for (final quality in [0, 1]) {
+      for (final quality in _qualities) {
         final decoded = BytesBuilder();
         final decoder = StreamDecoder(decoded.add);
         final sink = BrotliEncoder(quality: quality).startChunkedConversion(_CallbackSink(decoder.add));
@@ -270,7 +288,7 @@ void main() {
 
   group('parameters', () {
     test('qualities that are not supported yet are rejected', () {
-      for (var quality = 2; quality <= 11; quality++) {
+      for (var quality = 10; quality <= 11; quality++) {
         final encoder = BrotliEncoder(quality: quality);
 
         expect(() => encoder.convert([1]), throwsUnsupportedError);
