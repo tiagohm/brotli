@@ -3,7 +3,7 @@
 #
 # Requires automated publishing to be enabled on pub.dev
 # (https://pub.dev/packages/brotli/admin), for this repository and the
-# `v{{version}}` tag pattern.
+# `{{version}}` tag pattern.
 # See https://dart.dev/tools/pub/automated-publishing.
 
 name: Publish
@@ -11,7 +11,7 @@ name: Publish
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+*'
+      - '[0-9]+.[0-9]+.[0-9]+*'
 
 jobs:
   publish:
