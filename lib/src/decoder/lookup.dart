@@ -1,17 +1,14 @@
-import '../helper.dart';
+import 'dart:typed_data';
 
 // ignore_for_file: public_member_api_docs
 
-final List<int> lookup = _unpackLookupTable(
+final Int32List contextLookup = _unpackLookupTable(
   "         !!  !                  \"#\$##%#\$&'##(#)#++++++++++((&*'##,---,---,-----,-----,-----&#'###.///.///./////./////./////&#'# ",
   "A/*  ':  & : \$  \u0081 @",
 );
 
-List<int> _unpackLookupTable(
-  String map,
-  String rle,
-) {
-  final lookup = createInt32List(2048);
+Int32List _unpackLookupTable(String map, String rle) {
+  final lookup = Int32List(2048);
 
   for (var i = 0; i < 256; ++i) {
     lookup[i] = i & 0x3F;

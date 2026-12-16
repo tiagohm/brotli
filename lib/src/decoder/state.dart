@@ -1,23 +1,28 @@
-import '../helper.dart';
+import 'dart:typed_data';
+
 import 'input_stream.dart';
 
 // ignore_for_file: public_member_api_docs
 
-class State {
-  List<int> ringBuffer = createInt8List(0);
-  List<int> contextModes = createInt8List(0);
-  List<int> contextMap = createInt8List(0);
-  List<int> distContextMap = createInt8List(0);
-  List<int> distExtraBits = createInt8List(0);
-  List<int> output = createInt8List(0);
-  List<int> byteBuffer = createInt8List(0);
-  List<int> intBuffer = createInt32List(0);
-  List<int> rings = createInt32List(10);
-  List<int> blockTrees = createInt32List(0);
-  List<int> literalTreeGroup = createInt32List(0);
-  List<int> commandTreeGroup = createInt32List(0);
-  List<int> distanceTreeGroup = createInt32List(0);
-  List<int> distOffset = createInt32List(0);
+/// Mutable state of a single Brotli decoding session.
+///
+/// Fields use concrete typed-data classes on purpose: it lets the compiler
+/// emit monomorphic, bounds-checked element accesses in the hot decoding loop.
+final class State {
+  Int8List ringBuffer = Int8List(0);
+  Int8List contextModes = Int8List(0);
+  Int8List contextMap = Int8List(0);
+  Int8List distContextMap = Int8List(0);
+  Int8List distExtraBits = Int8List(0);
+  Uint8List output = Uint8List(0);
+  Int8List byteBuffer = Int8List(0);
+  Int32List intBuffer = Int32List(0);
+  final Int32List rings = Int32List(10);
+  Int32List blockTrees = Int32List(0);
+  Int32List literalTreeGroup = Int32List(0);
+  Int32List commandTreeGroup = Int32List(0);
+  Int32List distanceTreeGroup = Int32List(0);
+  Int32List distOffset = Int32List(0);
 
   int accumulator = 0;
 
@@ -66,17 +71,17 @@ class State {
   int isEager = 0;
   int isLargeWindow = 0;
 
-  // Compound dictionary
+  // Compound dictionary.
   int cdNumChunks = 0;
   int cdTotalSize = 0;
   int cdBrIndex = 0;
   int cdBrOffset = 0;
   int cdBrLength = 0;
   int cdBrCopied = 0;
-  List<List<int>> cdChunks = [];
-  List<int> cdChunkOffsets = [];
+  List<Uint8List> cdChunks = const [];
+  Int32List cdChunkOffsets = Int32List(0);
   int cdBlockBits = 0;
-  List<int> cdBlockMap = [];
+  Int8List cdBlockMap = Int8List(0);
 
   InputStream? input;
 

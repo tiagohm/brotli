@@ -1,0 +1,22 @@
+# Publishes the package to pub.dev when a version tag (e.g. `v1.0.0`) is
+# pushed.
+#
+# Requires automated publishing to be enabled on pub.dev
+# (https://pub.dev/packages/brotli/admin), for this repository and the
+# `v{{version}}` tag pattern.
+# See https://dart.dev/tools/pub/automated-publishing.
+
+name: Publish
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+jobs:
+  publish:
+    permissions:
+      id-token: write # Required to authenticate with pub.dev using OIDC.
+    uses: dart-lang/setup-dart/.github/workflows/publish.yml@v1
+    with:
+      use-flutter: false

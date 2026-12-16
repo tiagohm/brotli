@@ -1,5 +1,6 @@
+import 'dart:typed_data';
+
 import '../exception.dart';
-import '../helper.dart';
 
 // ignore_for_file: public_member_api_docs
 
@@ -10,22 +11,26 @@ const String _data1 =
 const _skipFlip =
     "\u06F7%\u018C'T%\u0085'W%\u00D7%O%g%\u00A6&\u0193%\u01E5&>&*&'&^&\u0088\u0178\u0C3E&\u01AD&\u0192&)&^&%&'&\u0082&P&1&\u00B1&3&]&m&u&E&t&C&\u00CF&V&V&/&>&6&\u0F76\u177Co&p&@&E&M&P&x&@&F&e&\u00CC&7&:&(&D&0&C&)&.&F&-&1&(&L&F&1\u025E*\u03EA\u21F3&\u1372&K&;&)&E&H&P&0&?&9&V&\u0081&-&v&a&,&E&)&?&=&'&'&B&\u0D2E&\u0503&\u0316*&*8&%&%&&&%,)&\u009A&>&\u0086&7&]&F&2&>&J&6&n&2&%&?&\u008E&2&6&J&g&-&0&,&*&J&*&O&)&6&(&<&B&N&.&P&@&2&.&W&M&%\u053C\u0084(,(<&,&\u03DA&\u18C7&-&,(%&(&%&(\u013B0&X&D&\u0081&j&'&J&(&.&B&3&Z&R&h&3&E&E&<\u00C6-\u0360\u1EF3&%8?&@&,&Z&@&0&J&,&^&x&_&6&C&6&C\u072C\u2A25&f&-&-&-&-&,&J&2&8&z&8&C&Y&8&-&d&\u1E78\u00CC-&7&1&F&7&t&W&7&I&.&.&^&=\u0F9C\u19D3&8(>&/&/&\u077B')'\u1065')'%@/&0&%\u043E\u09C0*&*@&C\u053D\u05D4\u0274\u05EB4\u0DD7\u071A\u04D16\u0D84&/\u0178\u0303Z&*%\u0246\u03FF&\u0134&1\u00A8\u04B4\u0174";
 
-const _sizeBitsData = "AAAAKKLLKKKKKJJIHHIHHGGFF";
+const _sizeBitsData = 'AAAAKKLLKKKKKJJIHHIHHGGFF';
 
-final List<int> dictionaryOffsets = List.filled(32, 0);
-final List<int> dictionarySizeBits = List.filled(32, 0);
+final Int32List dictionaryOffsets = Int32List(32);
+final Int32List dictionarySizeBits = Int32List(32);
 
 /// Dictionary data.
-final List<int> dictionaryData =
-    _unpackDictionaryData(_data0, _data1, _skipFlip, _sizeBitsData);
+final Int8List dictionaryData = _unpackDictionaryData(
+  _data0,
+  _data1,
+  _skipFlip,
+  _sizeBitsData,
+);
 
-List<int> _unpackDictionaryData(
+Int8List _unpackDictionaryData(
   String data0,
   String data1,
   String skipFlip,
   String sizeBitsData,
 ) {
-  final dictionary = createInt8List(122784);
+  final dictionary = Int8List(122784);
   final dict = _toUsAsciiBytes(data0 + data1);
 
   if (dict.length != dictionary.length) {
@@ -55,7 +60,7 @@ List<int> _unpackDictionaryData(
 
   for (var i = 0; i < 4; i++) {
     if (sizeBits[i] != 0) {
-      throw const BrotliException("first 4 must be 0");
+      throw const BrotliException('first 4 must be 0');
     }
   }
 
@@ -71,13 +76,13 @@ List<int> _unpackDictionaryData(
 
     if (bits != 0) {
       if (bits >= 31) {
-        throw const BrotliException("sizeBits values must be less than 31");
+        throw const BrotliException('sizeBits values must be less than 31');
       }
 
       pos += i << bits;
 
       if (pos <= 0 || pos > limit) {
-        throw const BrotliException("sizeBits is inconsistent: overflow");
+        throw const BrotliException('sizeBits is inconsistent: overflow');
       }
     }
   }
@@ -87,7 +92,7 @@ List<int> _unpackDictionaryData(
   }
 
   if (pos != limit) {
-    throw const BrotliException("sizeBits is inconsistent: underflow");
+    throw const BrotliException('sizeBits is inconsistent: underflow');
   }
 
   dictionary.setAll(0, dict);
@@ -95,9 +100,9 @@ List<int> _unpackDictionaryData(
   return dictionary;
 }
 
-List<int> _toUsAsciiBytes(String src) {
+Int8List _toUsAsciiBytes(String src) {
   final n = src.length;
-  final result = createInt8List(n);
+  final result = Int8List(n);
 
   for (var i = 0; i < n; i++) {
     result[i] = src.codeUnitAt(i);

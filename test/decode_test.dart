@@ -1,0 +1,101 @@
+import 'dart:convert';
+
+import 'package:brotli/brotli.dart';
+import 'package:test/test.dart';
+
+// Small hand-crafted streams, mostly taken from the test suite of the
+// reference implementation: https://github.com/google/brotli
+void main() {
+  group('decodes', () {
+    test('base dictionary words', () {
+      const input = [
+        0x1b, 0x03, 0x00, 0x00, 0x00, 0x00, 0x80, 0xe3, //
+        0xb4, 0x0d, 0x00, 0x00, 0x07, 0x5b, 0x26, 0x31, //
+        0x40, 0x02, 0x00, 0xe0, 0x4e, 0x1b, 0x41, 0x02, //
+      ];
+
+      expect(brotli.decodeToString(input), 'time');
+    });
+
+    test('a metadata block', () {
+      expect(brotli.decode(const [1, 11, 0, 42, 3]), isEmpty);
+    });
+
+    test('an empty stream', () {
+      expect(brotli.decode(const [6]), isEmpty);
+      expect(brotli.decode(const [0x81, 1]), isEmpty);
+    });
+
+    test('block count message', () {
+      const input = [
+        0x1b, 0x0b, 0x00, 0x11, 0x01, 0x8c, 0xc1, 0xc5, //
+        0x0d, 0x08, 0x00, 0x22, 0x65, 0xe1, 0xfc, 0xfd, //
+        0x22, 0x2c, 0xc4, 0x00, 0x00, 0x38, 0xd8, 0x32, //
+        0x89, 0x01, 0x12, 0x00, 0x00, 0x77, 0xda, 0x04, //
+        0x10, 0x42, 0x00, 0x00, 0x00, //
+      ];
+
+      expect(brotli.decodeToString(input), 'aabbaaaaabab');
+    });
+
+    test('with an intact distance ring buffer', () {
+      const input = [
+        0x1b, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x80, 0xe3, //
+        0xb4, 0x0d, 0x00, 0x00, 0x07, 0x5b, 0x26, 0x31, //
+        0x40, 0x02, 0x00, 0xe0, 0x4e, 0x1b, 0xa1, 0x80, //
+        0x20, 0x00, //
+      ];
+
+      expect(brotli.decodeToString(input), 'himselfself');
+    });
+
+    test('compressed, uncompressed and short blocks with a small window', () {
+      const input = [
+        0x21, 0xf4, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x1c, //
+        0xa7, 0x6d, 0x00, 0x00, 0x38, 0xd8, 0x32, 0x89, //
+        0x01, 0x12, 0x00, 0x00, 0x77, 0xda, 0x34, 0x7b, //
+        0xdb, 0x50, 0x80, 0x02, 0x80, 0x62, 0x62, 0x62, //
+        0x62, 0x62, 0x62, 0x31, 0x00, 0x00, 0x00, 0x00, //
+        0x00, 0x38, 0x4e, 0xdb, 0x00, 0x00, 0x70, 0xb0, //
+        0x65, 0x12, 0x03, 0x24, 0x00, 0x00, 0xee, 0xb4, //
+        0x11, 0x24, 0x00, //
+      ];
+
+      expect(brotli.decodeToString(input), '${'a' * 1022}${'b' * 10}');
+    });
+  });
+
+  group('compound dictionary', () {
+    const input = [
+      0xa1, 0xa8, 0x00, 0xc0, 0x2f, 0x01, 0x10, //
+      0xc4, 0x44, 0x09, 0x00, //
+    ];
+    final dictionary = ascii.encode('Kot lomom kolol slona!');
+
+    test('is not used by default', () {
+      expect(brotli.decodeToString(input), 'alternate" type="appli');
+    });
+
+    test('is used by BrotliCodec', () {
+      final codec = BrotliCodec(compoundDictionary: dictionary);
+
+      expect(codec.decodeToString(input), 'Kot lomom kolol slona!');
+    });
+
+    test('is used by BrotliDecoder', () {
+      final decoder = BrotliDecoder(compoundDictionary: dictionary);
+
+      expect(ascii.decode(decoder.convert(input)), 'Kot lomom kolol slona!');
+    });
+
+    test('is used when decoding a stream', () async {
+      final codec = BrotliCodec(compoundDictionary: dictionary);
+      final output = await codec.decodeStream(
+        Stream.fromIterable([input.sublist(0, 4), input.sublist(4)]),
+        encoding: ascii,
+      );
+
+      expect(output, 'Kot lomom kolol slona!');
+    });
+  });
+}

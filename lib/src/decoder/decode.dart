@@ -1,9 +1,7 @@
-import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
 import '../exception.dart';
-import '../helper.dart';
 import 'command_lookup.dart';
 import 'dictionary.dart';
 import 'input_stream.dart';
@@ -70,7 +68,13 @@ int _log2floor(int i) {
   return result + i;
 }
 
-const _logBitness = 6;
+/// Whether integers are JavaScript numbers (dart2js), whose bitwise operators
+/// only work on 32 bits. It's `false` on the Dart VM and on dart2wasm.
+const _isJsNumber = identical(0, 0.0);
+
+/// The bit reader uses a 64-bit accumulator where integers support it, and a
+/// 32-bit one on JavaScript.
+const _logBitness = _isJsNumber ? 5 : 6;
 const _bitness = 1 << _logBitness;
 const _capacity = 4096;
 // Don't bother to replenish the buffer while
@@ -114,7 +118,7 @@ int _calculateDistanceAlphabetLimit(
   return ((group - 1) << npostfix) + (1 << npostfix) + ndirect + 16;
 }
 
-int _decodeWindowBits(s) {
+int _decodeWindowBits(State s) {
   final largeWindowEnabled = s.isLargeWindow;
 
   s.isLargeWindow = 0;
@@ -136,7 +140,10 @@ int _decodeWindowBits(s) {
   if (n != 0) {
     if (n == 1) {
       if (largeWindowEnabled == 0) {
-        return -1;
+        throw const BrotliException(
+          'The stream uses a large window, which must be enabled with '
+          '`largeWindow: true`',
+        );
       }
 
       s.isLargeWindow = 1;
@@ -160,21 +167,21 @@ int _decodeWindowBits(s) {
   return 17;
 }
 
-void _initState(
-  State s,
-  InputStream input,
-) {
+void _initState(State s, InputStream input) {
   if (s.runningState != 0) {
     throw const BrotliException('State MUST be uninitialized');
   }
 
-  s.blockTrees = createInt32List(3091);
+  s.blockTrees = Int32List(3091);
   s.blockTrees[0] = 7;
   s.distRbIdx = 3;
-  final maxDistanceAlphabetLimit =
-      _calculateDistanceAlphabetLimit(0x7FFFFFFC, 3, 15 << 3);
-  s.distExtraBits = createInt8List(maxDistanceAlphabetLimit);
-  s.distOffset = createInt32List(maxDistanceAlphabetLimit);
+  final maxDistanceAlphabetLimit = _calculateDistanceAlphabetLimit(
+    0x7FFFFFFC,
+    3,
+    15 << 3,
+  );
+  s.distExtraBits = Int8List(maxDistanceAlphabetLimit);
+  s.distOffset = Int32List(maxDistanceAlphabetLimit);
   s.input = input;
 
   _initBitReader(s);
@@ -182,7 +189,7 @@ void _initState(
   s.runningState = 1;
 }
 
-void _close(s) {
+void _close(State s) {
   if (s.runningState == 0) {
     throw const BrotliException('State must be initialized');
   }
@@ -272,11 +279,7 @@ void _decodeMetaBlockLength(State s) {
   }
 }
 
-int _readSymbol(
-  List<int> tableGroup,
-  int tableIdx,
-  State s,
-) {
+int _readSymbol(Int32List tableGroup, int tableIdx, State s) {
   var offset = tableGroup[tableIdx];
   final val = _peekBits(s);
   offset += val & 0xFF;
@@ -297,11 +300,7 @@ int _readSymbol(
   return tableGroup[offset] & 0xFFFF;
 }
 
-int _readBlockLength(
-  List<int> tableGroup,
-  int tableIdx,
-  State s,
-) {
+int _readBlockLength(Int32List tableGroup, int tableIdx, State s) {
   _fillBitWindow(s);
 
   final code = _readSymbol(tableGroup, tableIdx, s);
@@ -313,10 +312,7 @@ int _readBlockLength(
       ((n <= 16) ? _readFewBits(s, n) : _readManyBits(s, n));
 }
 
-void _moveToFront(
-  List<int> v,
-  int index,
-) {
+void _moveToFront(Int32List v, int index) {
   final value = v[index];
 
   for (; index > 0; index--) {
@@ -326,11 +322,8 @@ void _moveToFront(
   v[0] = value;
 }
 
-void _inverseMoveToFrontTransform(
-  List<int> v,
-  int length,
-) {
-  final mtf = createInt32List(256);
+void _inverseMoveToFrontTransform(Int8List v, int length) {
+  final mtf = Int32List(256);
 
   for (var i = 0; i < 256; i++) {
     mtf[i] = i;
@@ -348,9 +341,9 @@ void _inverseMoveToFrontTransform(
 }
 
 void _readHuffmanCodeLengths(
-  List<int> codeLengthCodeLengths,
+  Int32List codeLengthCodeLengths,
   int numSymbols,
-  List<int> codeLengths,
+  Int32List codeLengths,
   State s,
 ) {
   var symbol = 0;
@@ -358,7 +351,7 @@ void _readHuffmanCodeLengths(
   var repeat = 0;
   var repeatCodeLen = 0;
   var space = 32768;
-  final table = createInt32List(32 + 1);
+  final table = Int32List(32 + 1);
   final tableIdx = table.length - 1;
 
   _buildHuffmanTable(table, tableIdx, 5, codeLengthCodeLengths, 18);
@@ -427,10 +420,7 @@ void _readHuffmanCodeLengths(
   codeLengths.fillRange(symbol, numSymbols, 0);
 }
 
-void _checkDupes(
-  List<int> symbols,
-  int length,
-) {
+void _checkDupes(Int32List symbols, int length) {
   for (var i = 0; i < length - 1; i++) {
     for (var j = i + 1; j < length; j++) {
       if (symbols[i] == symbols[j]) {
@@ -443,12 +433,12 @@ void _checkDupes(
 int _readSimpleHuffmanCode(
   int alphabetSizeMax,
   int alphabetSizeLimit,
-  List<int> tableGroup,
+  Int32List tableGroup,
   int tableIdx,
   State s,
 ) {
-  final codeLengths = createInt32List(alphabetSizeLimit);
-  final symbols = createInt32List(4);
+  final codeLengths = Int32List(alphabetSizeLimit);
+  final symbols = Int32List(4);
   final maxBits = 1 + _log2floor(alphabetSizeMax - 1);
   final numSymbols = _readFewBits(s, 2) + 1;
 
@@ -513,12 +503,12 @@ int _readSimpleHuffmanCode(
 int _readComplexHuffmanCode(
   int alphabetSizeLimit,
   int skip,
-  List<int> tableGroup,
+  Int32List tableGroup,
   int tableIdx,
   State s,
 ) {
-  final codeLengths = createInt32List(alphabetSizeLimit);
-  final codeLengthCodeLengths = createInt32List(18);
+  final codeLengths = Int32List(alphabetSizeLimit);
+  final codeLengthCodeLengths = Int32List(18);
   var space = 32;
   var numCodes = 0;
 
@@ -562,7 +552,7 @@ int _readComplexHuffmanCode(
 int _readHuffmanCode(
   int alphabetSizeMax,
   int alphabetSizeLimit,
-  List<int> tableGroup,
+  Int32List tableGroup,
   int tableIdx,
   State s,
 ) {
@@ -591,11 +581,7 @@ int _readHuffmanCode(
   }
 }
 
-int _decodeContextMap(
-  int contextMapSize,
-  List<int> contextMap,
-  State s,
-) {
+int _decodeContextMap(int contextMapSize, Int8List contextMap, State s) {
   _readMoreInput(s);
 
   final numTrees = _decodeVarLenUnsignedByte(s) + 1;
@@ -616,7 +602,7 @@ int _decodeContextMap(
 
   final alphabetSize = numTrees + maxRunLengthPrefix;
   final tableSize = _maxHuffmanTableSize[(alphabetSize + 31) >> 5];
-  final table = createInt32List(tableSize + 1);
+  final table = Int32List(tableSize + 1);
   final tableIdx = table.length - 1;
 
   _readHuffmanCode(alphabetSize, alphabetSize, table, tableIdx, s);
@@ -660,11 +646,7 @@ int _decodeContextMap(
   return numTrees;
 }
 
-int _decodeBlockTypeAndLength(
-  State s,
-  int treeType,
-  int numBlockTypes,
-) {
+int _decodeBlockTypeAndLength(State s, int treeType, int numBlockTypes) {
   final ringBuffers = s.rings;
   final offset = 4 + treeType * 2;
 
@@ -691,9 +673,12 @@ int _decodeBlockTypeAndLength(
   return result;
 }
 
-void _decodeLiteralBlockSwitch(s) {
-  s.literalBlockLength =
-      _decodeBlockTypeAndLength(s, 0, s.numLiteralBlockTypes);
+void _decodeLiteralBlockSwitch(State s) {
+  s.literalBlockLength = _decodeBlockTypeAndLength(
+    s,
+    0,
+    s.numLiteralBlockTypes,
+  );
   final literalBlockType = s.rings[5];
   s.contextMapSlice = literalBlockType << 6;
   s.literalTreeIdx = s.contextMap[s.contextMapSlice] & 0xFF;
@@ -702,15 +687,21 @@ void _decodeLiteralBlockSwitch(s) {
   s.contextLookupOffset2 = s.contextLookupOffset1 + 256;
 }
 
-void _decodeCommandBlockSwitch(s) {
-  s.commandBlockLength =
-      _decodeBlockTypeAndLength(s, 1, s.numCommandBlockTypes);
+void _decodeCommandBlockSwitch(State s) {
+  s.commandBlockLength = _decodeBlockTypeAndLength(
+    s,
+    1,
+    s.numCommandBlockTypes,
+  );
   s.commandTreeIdx = s.rings[7];
 }
 
-void _decodeDistanceBlockSwitch(s) {
-  s.distanceBlockLength =
-      _decodeBlockTypeAndLength(s, 2, s.numDistanceBlockTypes);
+void _decodeDistanceBlockSwitch(State s) {
+  s.distanceBlockLength = _decodeBlockTypeAndLength(
+    s,
+    2,
+    s.numDistanceBlockTypes,
+  );
   s.distContextMapSlice = s.rings[9] << 2;
 }
 
@@ -734,7 +725,7 @@ void _maybeReallocateRingBuffer(State s) {
   }
 
   final ringBufferSizeWithSlack = newSize + 37;
-  final newBuffer = createInt8List(ringBufferSizeWithSlack);
+  final newBuffer = Int8List(ringBufferSizeWithSlack);
 
   if (s.ringBuffer.isNotEmpty) {
     newBuffer.setAll(0, s.ringBuffer.sublist(0, 0 + s.ringBufferSize));
@@ -751,9 +742,9 @@ void _readNextMetablockHeader(State s) {
     return;
   }
 
-  s.literalTreeGroup = createInt32List(0);
-  s.commandTreeGroup = createInt32List(0);
-  s.distanceTreeGroup = createInt32List(0);
+  s.literalTreeGroup = Int32List(0);
+  s.commandTreeGroup = Int32List(0);
+  s.distanceTreeGroup = Int32List(0);
 
   _readMoreInput(s);
 
@@ -785,11 +776,7 @@ void _readNextMetablockHeader(State s) {
   }
 }
 
-int _readMetablockPartition(
-  State s,
-  int treeType,
-  int numBlockTypes,
-) {
+int _readMetablockPartition(State s, int treeType, int numBlockTypes) {
   var offset = s.blockTrees[2 * treeType];
 
   if (numBlockTypes <= 1) {
@@ -825,10 +812,7 @@ int _readMetablockPartition(
   return _readBlockLength(s.blockTrees, 2 * treeType + 1, s);
 }
 
-void _calculateDistanceLut(
-  State s,
-  int alphabetSizeLimit,
-) {
+void _calculateDistanceLut(State s, int alphabetSizeLimit) {
   final distExtraBits = s.distExtraBits;
   final distOffset = s.distOffset;
   final npostfix = s.distancePostfixBits;
@@ -864,15 +848,18 @@ void _readMetablockHuffmanCodesAndContextMaps(State s) {
   s.numCommandBlockTypes = _decodeVarLenUnsignedByte(s) + 1;
   s.commandBlockLength = _readMetablockPartition(s, 1, s.numCommandBlockTypes);
   s.numDistanceBlockTypes = _decodeVarLenUnsignedByte(s) + 1;
-  s.distanceBlockLength =
-      _readMetablockPartition(s, 2, s.numDistanceBlockTypes);
+  s.distanceBlockLength = _readMetablockPartition(
+    s,
+    2,
+    s.numDistanceBlockTypes,
+  );
 
   _readMoreInput(s);
   _fillBitWindow(s);
 
   s.distancePostfixBits = _readFewBits(s, 2);
   s.numDirectDistanceCodes = _readFewBits(s, 4) << s.distancePostfixBits;
-  s.contextModes = createInt8List(s.numLiteralBlockTypes);
+  s.contextModes = Int8List(s.numLiteralBlockTypes);
 
   for (var i = 0; i < s.numLiteralBlockTypes;) {
     final limit = min(i + 96, s.numLiteralBlockTypes);
@@ -887,10 +874,13 @@ void _readMetablockHuffmanCodesAndContextMaps(State s) {
     }
   }
 
-  s.contextMap = createInt8List(s.numLiteralBlockTypes << 6);
+  s.contextMap = Int8List(s.numLiteralBlockTypes << 6);
 
-  final numLiteralTrees =
-      _decodeContextMap(s.numLiteralBlockTypes << 6, s.contextMap, s);
+  final numLiteralTrees = _decodeContextMap(
+    s.numLiteralBlockTypes << 6,
+    s.contextMap,
+    s,
+  );
   s.trivialLiteralContext = 1;
 
   for (var j = 0; j < s.numLiteralBlockTypes << 6; j++) {
@@ -900,7 +890,7 @@ void _readMetablockHuffmanCodesAndContextMaps(State s) {
     }
   }
 
-  s.distContextMap = createInt8List(s.numDistanceBlockTypes << 2);
+  s.distContextMap = Int8List(s.numDistanceBlockTypes << 2);
   final numDistTrees = _decodeContextMap(
     s.numDistanceBlockTypes << 2,
     s.distContextMap,
@@ -995,7 +985,9 @@ int _writeRingBuffer(State s) {
     s.output.setAll(
       s.outputOffset + s.outputUsed,
       s.ringBuffer.sublist(
-          s.ringBufferBytesWritten, s.ringBufferBytesWritten + toWrite),
+        s.ringBufferBytesWritten,
+        s.ringBufferBytesWritten + toWrite,
+      ),
     );
     s.outputUsed += toWrite;
     s.ringBufferBytesWritten += toWrite;
@@ -1008,14 +1000,14 @@ int _writeRingBuffer(State s) {
   }
 }
 
-List<int> _decodeHuffmanTreeGroup(
+Int32List _decodeHuffmanTreeGroup(
   int alphabetSizeMax,
   int alphabetSizeLimit,
   int n,
   State s,
 ) {
   final maxTableSize = _maxHuffmanTableSize[(alphabetSizeLimit + 31) >> 5];
-  final group = createInt32List(n + n * maxTableSize);
+  final group = Int32List(n + n * maxTableSize);
   var next = n;
 
   for (var i = 0; i < n; i++) {
@@ -1060,6 +1052,8 @@ void _decompress(State s) {
     s.runningState = 2;
   }
 
+  final lookup = contextLookup;
+  final cmdLookup = commandLookup;
   var fence = _calculateFence(s);
   var ringBufferMask = s.ringBufferSize - 1;
   var ringBuffer = s.ringBuffer;
@@ -1164,7 +1158,8 @@ void _decompress(State s) {
               _decodeLiteralBlockSwitch(s);
             }
 
-            final literalContext = lookup[s.contextLookupOffset1 + prevByte1] |
+            final literalContext =
+                lookup[s.contextLookupOffset1 + prevByte1] |
                 lookup[s.contextLookupOffset2 + prevByte2];
             final literalTreeIdx =
                 s.contextMap[s.contextMapSlice + literalContext] & 0xFF;
@@ -1220,7 +1215,7 @@ void _decompress(State s) {
           if (distanceCode < 16) {
             final index =
                 (s.distRbIdx + _distanceShortCodeIndexOffset[distanceCode]) &
-                    0x3;
+                0x3;
             s.distance =
                 s.rings[index] + _distanceShortCodeValueOffset[distanceCode];
 
@@ -1284,7 +1279,7 @@ void _decompress(State s) {
               ringBuffer[dst++] = ringBuffer[src++];
             }
           } else {
-            ringBuffer.copyWithin(dst, src, srcEnd);
+            ringBuffer.setRange(dst, dstEnd, ringBuffer, src);
           }
 
           s.j += copyLength;
@@ -1362,7 +1357,12 @@ void _decompress(State s) {
 
         if (s.pos >= s.ringBufferSize) {
           if (s.pos > s.ringBufferSize) {
-            ringBuffer.copyWithin(0, s.ringBufferSize, s.pos);
+            ringBuffer.setRange(
+              0,
+              s.pos - s.ringBufferSize,
+              ringBuffer,
+              s.ringBufferSize,
+            );
           }
 
           s.pos &= ringBufferMask;
@@ -1388,20 +1388,22 @@ void _decompress(State s) {
 
 void _attachDictionaryChunk(State s, List<int> data) {
   if (s.runningState != 0) {
-    throw const BrotliException("State must be freshly initialized");
+    throw const BrotliException('State must be freshly initialized');
   }
 
   if (s.cdNumChunks == 0) {
-    s.cdChunks = List.generate(16, (index) => []);
-    s.cdChunkOffsets = createInt32List(16);
+    s.cdChunks = List.filled(16, Uint8List(0));
+    s.cdChunkOffsets = Int32List(16);
     s.cdBlockBits = -1;
   }
 
   if (s.cdNumChunks == 15) {
-    throw const BrotliException("Too many dictionary chunks");
+    throw const BrotliException('Too many dictionary chunks');
   }
 
-  s.cdChunks[s.cdNumChunks] = data;
+  s.cdChunks[s.cdNumChunks] = data is Uint8List
+      ? data
+      : Uint8List.fromList(data);
   s.cdNumChunks++;
   s.cdTotalSize += data.length;
   s.cdChunkOffsets[s.cdNumChunks] = s.cdTotalSize;
@@ -1411,7 +1413,7 @@ void _doUseDictionary(State s, int fence) {
   final data = dictionaryData;
 
   if (s.distance > 0x7FFFFFFC) {
-    throw const BrotliException("Invalid backward reference");
+    throw const BrotliException('Invalid backward reference');
   }
 
   final address = s.distance - s.maxDistance - 1 - s.cdTotalSize;
@@ -1427,13 +1429,13 @@ void _doUseDictionary(State s, int fence) {
     final wordLength = s.copyLength;
 
     if (wordLength > 31) {
-      throw BrotliException("Invalid backward reference");
+      throw const BrotliException('Invalid backward reference');
     }
 
     final shift = dictionarySizeBits[wordLength];
 
     if (shift == 0) {
-      throw const BrotliException("Invalid backward reference");
+      throw const BrotliException('Invalid backward reference');
     }
 
     var offset = dictionaryOffsets[s.copyLength];
@@ -1444,7 +1446,7 @@ void _doUseDictionary(State s, int fence) {
     offset += wordIdx * s.copyLength;
 
     if (transformIdx >= rfcTransforms.numTransforms) {
-      throw const BrotliException("Invalid backward reference");
+      throw const BrotliException('Invalid backward reference');
     }
 
     final len = _transformDictionaryWord(
@@ -1470,7 +1472,7 @@ void _doUseDictionary(State s, int fence) {
 }
 
 void _initializeCompoundDictionary(State s) {
-  s.cdBlockMap = createInt8List(1 << 8);
+  s.cdBlockMap = Int8List(1 << 8);
   var blockBits = 8;
   // If this function is executed, then s.cdTotalSize > 0.
   while (((s.cdTotalSize - 1) >>> blockBits) != 0) {
@@ -1505,7 +1507,7 @@ void _initializeCompoundDictionaryCopy(State s, int address, int length) {
   }
 
   if (s.cdTotalSize > address + length) {
-    throw const BrotliException("Invalid backward reference");
+    throw const BrotliException('Invalid backward reference');
   }
 
   // Update the recent distances cache.
@@ -1520,7 +1522,7 @@ void _initializeCompoundDictionaryCopy(State s, int address, int length) {
 
 int _copyFromCompoundDictionary(State s, int fence) {
   var pos = s.pos;
-  var origPos = pos;
+  final origPos = pos;
 
   while (s.cdBrLength != s.cdBrCopied) {
     final space = fence - pos;
@@ -1555,9 +1557,9 @@ int _copyFromCompoundDictionary(State s, int fence) {
 }
 
 int _transformDictionaryWord(
-  List<int> dst,
+  Int8List dst,
   int dstOffset,
-  List<int> src,
+  Int8List src,
   int srcOffset,
   int len,
   Transforms transforms,
@@ -1677,7 +1679,8 @@ int _transformDictionaryWord(
           final c2 = dst[shiftOffset + 2];
           final c3 = dst[shiftOffset + 3];
 
-          scalar += (c3 & 0x3F) |
+          scalar +=
+              (c3 & 0x3F) |
               ((c2 & 0x3F) << 6) |
               ((c1 & 0x3F) << 12) |
               ((c0 & 0x07) << 18);
@@ -1709,10 +1712,7 @@ int _transformDictionaryWord(
   return offset - dstOffset;
 }
 
-int _getNextKey(
-  int key,
-  int len,
-) {
+int _getNextKey(int key, int len) {
   var step = 1 << (len - 1);
 
   while ((key & step) != 0) {
@@ -1722,24 +1722,14 @@ int _getNextKey(
   return (key & (step - 1)) + step;
 }
 
-void _replicateValue(
-  List<int> table,
-  int offset,
-  int step,
-  int end,
-  int item,
-) {
+void _replicateValue(Int32List table, int offset, int step, int end, int item) {
   do {
     end -= step;
     table[offset + end] = item;
   } while (end > 0);
 }
 
-int _nextTableBitSize(
-  List<int> count,
-  int len,
-  int rootBits,
-) {
+int _nextTableBitSize(Int32List count, int len, int rootBits) {
   var left = 1 << (len - rootBits);
 
   while (len < 15) {
@@ -1755,16 +1745,16 @@ int _nextTableBitSize(
 }
 
 int _buildHuffmanTable(
-  List<int> tableGroup,
+  Int32List tableGroup,
   int tableIdx,
   int rootBits,
-  List<int> codeLengths,
+  Int32List codeLengths,
   int codeLengthsSize,
 ) {
   final tableOffset = tableGroup[tableIdx];
-  final sorted = createInt32List(codeLengthsSize);
-  final count = createInt32List(16);
-  final offset = createInt32List(16);
+  final sorted = Int32List(codeLengthsSize);
+  final count = Int32List(16);
+  final offset = Int32List(16);
 
   for (var symbol = 0; symbol < codeLengthsSize; symbol++) {
     count[codeLengths[symbol]]++;
@@ -1798,8 +1788,13 @@ int _buildHuffmanTable(
 
   for (var len = 1, step = 2; len <= rootBits; len++, step <<= 1) {
     for (; count[len] > 0; count[len]--) {
-      _replicateValue(tableGroup, tableOffset + key, step, tableSize,
-          len << 16 | sorted[symbol++]);
+      _replicateValue(
+        tableGroup,
+        tableOffset + key,
+        step,
+        tableSize,
+        len << 16 | sorted[symbol++],
+      );
       key = _getNextKey(key, len);
     }
   }
@@ -1852,7 +1847,7 @@ void _doReadMoreInput(State s) {
   final readOffset = s.halfOffset << _logHalfSize;
   var bytesInBuffer = _capacity - readOffset;
   // Move unused bytes to the head of the buffer.
-  s.byteBuffer.copyWithin(0, readOffset, _capacity);
+  s.byteBuffer.setRange(0, bytesInBuffer, s.byteBuffer, readOffset);
   s.halfOffset = 0;
 
   while (bytesInBuffer < _capacity) {
@@ -1872,10 +1867,7 @@ void _doReadMoreInput(State s) {
   _bytesToNibbles(s, bytesInBuffer);
 }
 
-void _checkHealth(
-  State s,
-  int endOfStream,
-) {
+void _checkHealth(State s, int endOfStream) {
   if (s.endOfStreamReached == 0) {
     return;
   }
@@ -1899,7 +1891,8 @@ int _readFewBits(State s, int n) {
 }
 
 void _doFillBitWindow(State s) {
-  s.accumulator = (s.intBuffer[s.halfOffset++] << _halfBitness) |
+  s.accumulator =
+      (s.intBuffer[s.halfOffset++] << _halfBitness) |
       (s.accumulator >>> _halfBitness);
   s.bitOffset -= _halfBitness;
 }
@@ -1929,9 +1922,9 @@ int _readManyBits(State s, int n) {
 }
 
 void _initBitReader(State s) {
-  s.byteBuffer = createInt8List(_bufferSize);
+  s.byteBuffer = Int8List(_bufferSize);
   s.accumulator = 0;
-  s.intBuffer = createInt32List(_halfBufferSize);
+  s.intBuffer = Int32List(_halfBufferSize);
   s.bitOffset = _bitness;
   s.halfOffset = _halvesCapacity;
   s.endOfStreamReached = 0;
@@ -1973,12 +1966,7 @@ int _halfAvailable(State s) {
   return limit - s.halfOffset;
 }
 
-void _copyBytes(
-  State s,
-  List<int> data,
-  int offset,
-  int length,
-) {
+void _copyBytes(State s, Int8List data, int offset, int length) {
   if ((s.bitOffset & 7) != 0) {
     throw const BrotliException('Unaligned copyBytes');
   }
@@ -2039,176 +2027,122 @@ void _copyBytes(
   }
 }
 
-void _bytesToNibbles(
-  State s,
-  int byteLen,
-) {
+void _bytesToNibbles(State s, int byteLen) {
   final byteBuffer = s.byteBuffer;
   final halfLen = byteLen >> _logHalfSize;
   final intBuffer = s.intBuffer;
 
-  for (var i = 0; i < halfLen; i++) {
-    intBuffer[i] = ((byteBuffer[i * 4] & 0xFF)) |
-        ((byteBuffer[(i * 4) + 1] & 0xFF) << 8) |
-        ((byteBuffer[(i * 4) + 2] & 0xFF) << 16) |
-        ((byteBuffer[(i * 4) + 3] & 0xFF) << 24);
+  if (_logHalfSize == 2) {
+    // 64-bit accumulator: each half holds 4 bytes.
+    for (var i = 0, j = 0; i < halfLen; i++, j += 4) {
+      intBuffer[i] =
+          (byteBuffer[j] & 0xFF) |
+          ((byteBuffer[j + 1] & 0xFF) << 8) |
+          ((byteBuffer[j + 2] & 0xFF) << 16) |
+          ((byteBuffer[j + 3] & 0xFF) << 24);
+    }
+  } else {
+    // 32-bit accumulator: each half holds 2 bytes.
+    for (var i = 0, j = 0; i < halfLen; i++, j += 2) {
+      intBuffer[i] = (byteBuffer[j] & 0xFF) | ((byteBuffer[j + 1] & 0xFF) << 8);
+    }
   }
 }
 
-int _readInput(
-  InputStream? src,
-  List<int> dst,
-  int offset,
-  int length,
-) {
+int _readInput(InputStream? src, Int8List dst, int offset, int length) {
   if (src == null) {
     return -1;
   }
 
-  final end = min(src.offset + length, src.data.length);
-  final bytesRead = end - src.offset;
+  final bytesRead = min(length, src.data.length - src.offset);
 
-  dst.setAll(offset, src.data.sublist(src.offset, end));
+  if (bytesRead <= 0) {
+    return -1;
+  }
+
+  dst.setRange(offset, offset + bytesRead, src.data, src.offset);
   src.offset += bytesRead;
 
   return bytesRead;
 }
 
-/// An instance of the default implementation of the [BrotliCodec].
-const brotli = BrotliCodec();
+/// Size of the chunks emitted by [decodeToSink].
+const _outputChunkSize = 16384;
 
-/// Parses the Brotli-encoded [data] and returns the decoded bytes.
+/// Decodes the Brotli-compressed [data] and returns the decompressed bytes.
 ///
-/// Shorthand for `brotli.decode`. Useful if a local variable shadows the global
-/// [brotli] constant.
-List<int> brotliDecode(List<int> data) => brotli.decode(data);
+/// See [decodeToSink] for [compoundDictionary] and [largeWindow].
+Uint8List decodeBytes(
+  List<int> data, {
+  List<int> compoundDictionary = const [],
+  bool largeWindow = false,
+}) {
+  final builder = BytesBuilder(copy: false);
 
-/// The [BrotliCodec] encodes raw bytes to Brotli compressed bytes and
-/// decodes Brotli compressed bytes to raw bytes.
-class BrotliCodec extends Codec<List<int>, List<int>> {
-  final List<int> compoundDictionary;
+  decodeToSink(
+    data,
+    builder.add,
+    compoundDictionary: compoundDictionary,
+    largeWindow: largeWindow,
+  );
 
-  /// Instantiates a new [BrotliCodec].
-  const BrotliCodec({this.compoundDictionary = const []});
-
-  /// Returns the [BrotliDecoder].
-  @override
-  Converter<List<int>, List<int>> get decoder => compoundDictionary.isEmpty
-      ? const BrotliDecoder()
-      : BrotliDecoder(compoundDictionary: compoundDictionary);
-
-  @override
-  Converter<List<int>, List<int>> get encoder =>
-      throw UnsupportedError('Cannot encode with codec: Brotli');
-
-  /// Decodes the [encoded] Brotli data to the corresponding string.
-  ///
-  /// Use [encoding] to specify the charset used by [encoded].
-  String decodeToString(
-    List<int> encoded, {
-    Encoding? encoding,
-  }) {
-    final decoded = decoder.convert(encoded);
-    return encoding != null
-        ? encoding.decode(decoded)
-        : String.fromCharCodes(decoded);
-  }
-
-  /// Decodes the Brotli-encoded [data] to the corresponding string.
-  ///
-  /// Use [encoding] to specify the charset used by [data].
-  Future<String> decodeStream(
-    Stream<List<int>> data, {
-    Encoding encoding = utf8,
-  }) {
-    return decoder
-        .bind(data)
-        .transform(encoding.decoder)
-        .fold<StringBuffer>(StringBuffer(), (b, string) => b..write(string))
-        .then((buffer) => buffer.toString());
-  }
+  return builder.takeBytes();
 }
 
-List<int> _decode(
-  List<int> data, [
-  List<int>? compoundDictionary,
-]) {
-  var output = const <int>[];
-  final sink =
-      ByteConversionSink.withCallback((accumulated) => output = accumulated);
-  _decodeToSink(data, sink, compoundDictionary);
-  sink.close();
-  return output;
-}
-
-void _decodeToSink(
+/// Decodes the Brotli-compressed [data], handing the decompressed bytes to
+/// [onChunk] in chunks of at most 16 KiB.
+///
+/// Every chunk is a freshly allocated [Uint8List] that the callee may keep.
+///
+/// When [compoundDictionary] is not empty it's attached to the decoder before
+/// decoding starts (see the "Shared Brotli" draft). When [largeWindow] is
+/// `true`, streams using the "Large Window Brotli" extension are accepted.
+void decodeToSink(
   List<int> data,
-  Sink<List<int>> sink, [
-  List<int>? compoundDictionary,
-]) {
+  void Function(Uint8List chunk) onChunk, {
+  List<int> compoundDictionary = const [],
+  bool largeWindow = false,
+}) {
   final s = State();
-  final chunk = createInt8List(16384);
-  var isLast = false;
 
-  if (compoundDictionary != null && compoundDictionary.isNotEmpty) {
+  if (compoundDictionary.isNotEmpty) {
     _attachDictionaryChunk(s, compoundDictionary);
+  }
+
+  if (largeWindow) {
+    // Read by `_decodeWindowBits` as "large window streams are allowed".
+    s.isLargeWindow = 1;
   }
 
   _initState(s, InputStream(data));
 
-  while (!isLast) {
-    s.outputOffset = 0;
-    s.output = chunk;
-    s.outputLength = chunk.length;
-    s.outputUsed = 0;
+  try {
+    while (true) {
+      final chunk = Uint8List(_outputChunkSize);
 
-    _decompress(s);
+      s
+        ..outputOffset = 0
+        ..output = chunk
+        ..outputLength = chunk.length
+        ..outputUsed = 0;
 
-    final len = s.outputUsed;
-    isLast = len < chunk.length;
+      _decompress(s);
 
-    if (len < chunk.length) {
-      sink.add(chunk.sublist(0, len));
-    } else {
-      sink.add(chunk);
+      final length = s.outputUsed;
+
+      if (length > 0) {
+        onChunk(
+          length == chunk.length
+              ? chunk
+              : Uint8List.sublistView(chunk, 0, length),
+        );
+      }
+
+      if (length < chunk.length) {
+        break;
+      }
     }
-  }
-
-  _close(s);
-}
-
-/// Converts Brotli compressed bytes to raw bytes.
-class BrotliDecoder extends Converter<List<int>, List<int>> {
-  final List<int> compoundDictionary;
-
-  /// Instantiates a new [BrotliDecoder].
-  const BrotliDecoder({this.compoundDictionary = const []});
-
-  @override
-  List<int> convert(List<int> input) {
-    return _decode(input, compoundDictionary);
-  }
-
-  @override
-  Sink<List<int>> startChunkedConversion(Sink<List<int>> sink) {
-    return _BrotliSink(sink);
-  }
-}
-
-class _BrotliSink implements Sink<List<int>> {
-  final Sink<List<int>> sink;
-  final _buffer = BytesBuilder(copy: false);
-
-  _BrotliSink(this.sink);
-
-  @override
-  void add(List<int> data) {
-    _buffer.add(data);
-  }
-
-  @override
-  void close() {
-    _decodeToSink(_buffer.takeBytes(), sink);
-    sink.close();
+  } finally {
+    _close(s);
   }
 }

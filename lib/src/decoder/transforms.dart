@@ -1,4 +1,4 @@
-import '../helper.dart';
+import 'dart:typed_data';
 
 // ignore_for_file: public_member_api_docs
 
@@ -10,21 +10,18 @@ final Transforms rfcTransforms = Transforms(121, 167, 50)
 
 class Transforms {
   final int numTransforms;
-  final List<int> triplets;
-  final List<int> params;
-  final List<int> prefixSuffixStorage;
-  final List<int> prefixSuffixHeads;
+  final Int32List triplets;
+  final Int16List params;
+  final Int8List prefixSuffixStorage;
+  final Int32List prefixSuffixHeads;
 
   Transforms(this.numTransforms, int prefixSuffixLen, int prefixSuffixCount)
-      : triplets = createInt32List(numTransforms * 3),
-        params = createInt16List(numTransforms),
-        prefixSuffixStorage = createInt8List(prefixSuffixLen),
-        prefixSuffixHeads = createInt32List(prefixSuffixCount + 1);
+    : triplets = Int32List(numTransforms * 3),
+      params = Int16List(numTransforms),
+      prefixSuffixStorage = Int8List(prefixSuffixLen),
+      prefixSuffixHeads = Int32List(prefixSuffixCount + 1);
 
-  void unpack(
-    String prefixSuffixSrc,
-    String transformsSrc,
-  ) {
+  void unpack(String prefixSuffixSrc, String transformsSrc) {
     final n = prefixSuffixSrc.length;
     var index = 1;
     var j = 0;

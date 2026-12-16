@@ -1,0 +1,176 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'decoder/decode.dart';
+import 'exception.dart';
+
+/// The default [BrotliCodec] instance.
+///
+/// ```dart
+/// final bytes = brotli.decode(compressed);
+/// ```
+const brotli = BrotliCodec();
+
+/// Decodes the Brotli-compressed [data] and returns the decompressed bytes.
+///
+/// Shorthand for `brotli.decode(data)`, useful when a local variable shadows
+/// the top-level [brotli] constant.
+Uint8List brotliDecode(List<int> data) => brotli.decode(data);
+
+/// A [Codec] that decompresses [Brotli](https://www.rfc-editor.org/rfc/rfc7932)
+/// data.
+///
+/// Only decoding is supported: [encoder] (and therefore [encode]) throws an
+/// [UnsupportedError].
+///
+/// Decoding errors are reported as a [BrotliException].
+final class BrotliCodec extends Codec<List<int>, List<int>> {
+  /// Creates a Brotli codec.
+  ///
+  /// If [compoundDictionary] is not empty, it's used as a custom (shared)
+  /// dictionary, which must be the same one used during compression.
+  ///
+  /// Set [largeWindow] to accept streams that use a large window.
+  const BrotliCodec({
+    this.compoundDictionary = const [],
+    this.largeWindow = false,
+  });
+
+  /// The custom dictionary used for decoding, or an empty list if none.
+  final List<int> compoundDictionary;
+
+  /// Whether streams using the "Large Window Brotli" extension are accepted.
+  ///
+  /// Those streams, created with `brotli --large_window`, can reference data
+  /// up to 1 GiB back instead of 16 MiB, so decoding them may need a much
+  /// larger buffer. Since they are not standard RFC 7932 streams, they are
+  /// rejected with a [BrotliException] unless this is `true`.
+  final bool largeWindow;
+
+  @override
+  BrotliDecoder get decoder => BrotliDecoder(
+    compoundDictionary: compoundDictionary,
+    largeWindow: largeWindow,
+  );
+
+  /// Always throws an [UnsupportedError]: this package only decodes Brotli.
+  @override
+  Converter<List<int>, List<int>> get encoder =>
+      throw UnsupportedError('Brotli encoding is not supported');
+
+  /// Decodes the Brotli-compressed [encoded] bytes.
+  ///
+  /// Throws a [BrotliException] if [encoded] is not valid Brotli data.
+  @override
+  Uint8List decode(List<int> encoded) => decoder.convert(encoded);
+
+  /// Decodes the Brotli-compressed [encoded] bytes into a [String].
+  ///
+  /// The decompressed bytes are interpreted using [encoding], which defaults
+  /// to [utf8]. Pass [latin1] to map each byte to the character with the same
+  /// code, which never fails.
+  ///
+  /// Throws a [BrotliException] if [encoded] is not valid Brotli data, and a
+  /// [FormatException] if the decompressed bytes are not valid for
+  /// [encoding].
+  String decodeToString(List<int> encoded, {Encoding encoding = utf8}) =>
+      encoding.decode(decode(encoded));
+
+  /// Decodes a stream of Brotli-compressed bytes into a [String], using
+  /// [encoding] (which defaults to [utf8]) to interpret the decompressed
+  /// bytes.
+  Future<String> decodeStream(
+    Stream<List<int>> data, {
+    Encoding encoding = utf8,
+  }) => encoding.decodeStream(decoder.bind(data));
+}
+
+/// A [Converter] that decompresses Brotli data.
+///
+/// It can be used directly, or to transform a stream:
+///
+/// ```dart
+/// final decompressed = File('data.br').openRead().transform(brotli.decoder);
+/// ```
+///
+/// Brotli streams are decoded once the whole compressed input has been
+/// received; the decompressed output is then emitted in chunks.
+final class BrotliDecoder extends Converter<List<int>, List<int>> {
+  /// Creates a Brotli decoder.
+  ///
+  /// See [BrotliCodec.compoundDictionary] and [BrotliCodec.largeWindow].
+  const BrotliDecoder({
+    this.compoundDictionary = const [],
+    this.largeWindow = false,
+  });
+
+  /// The custom dictionary used for decoding, or an empty list if none.
+  final List<int> compoundDictionary;
+
+  /// Whether streams using the Large Window Brotli extension are accepted.
+  ///
+  /// See [BrotliCodec.largeWindow].
+  final bool largeWindow;
+
+  /// Decodes the Brotli-compressed [input] bytes.
+  ///
+  /// Throws a [BrotliException] if [input] is not valid Brotli data.
+  @override
+  Uint8List convert(List<int> input) => decodeBytes(
+    input,
+    compoundDictionary: compoundDictionary,
+    largeWindow: largeWindow,
+  );
+
+  @override
+  ByteConversionSink startChunkedConversion(Sink<List<int>> sink) =>
+      _BrotliDecoderSink(sink, this);
+}
+
+final class _BrotliDecoderSink implements ByteConversionSink {
+  _BrotliDecoderSink(this._sink, this._decoder);
+
+  final Sink<List<int>> _sink;
+  final BrotliDecoder _decoder;
+  final _buffer = BytesBuilder();
+  var _isClosed = false;
+
+  @override
+  void add(List<int> chunk) {
+    _checkNotClosed();
+    _buffer.add(chunk);
+  }
+
+  @override
+  void addSlice(List<int> chunk, int start, int end, bool isLast) {
+    _checkNotClosed();
+    RangeError.checkValidRange(start, end, chunk.length);
+    _buffer.add(chunk.sublist(start, end));
+
+    if (isLast) {
+      close();
+    }
+  }
+
+  @override
+  void close() {
+    if (_isClosed) {
+      return;
+    }
+
+    _isClosed = true;
+    decodeToSink(
+      _buffer.takeBytes(),
+      _sink.add,
+      compoundDictionary: _decoder.compoundDictionary,
+      largeWindow: _decoder.largeWindow,
+    );
+    _sink.close();
+  }
+
+  void _checkNotClosed() {
+    if (_isClosed) {
+      throw StateError('Cannot add data to a closed sink');
+    }
+  }
+}

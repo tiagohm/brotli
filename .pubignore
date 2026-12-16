@@ -1,0 +1,9 @@
+# When present, this file replaces .gitignore for `dart pub publish`, so it
+# repeats its entries.
+.dart_tool/
+pubspec.lock
+build/
+doc/api/
+
+# Tests (and their ~12 MB of reference files) only live in the repository.
+/test/
