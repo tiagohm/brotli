@@ -1,10 +1,26 @@
 name: CI
 
 on:
+  # Skipped when every changed file is one that can't affect the analysis,
+  # the tests or the package validation: docs, editor settings and the publish
+  # workflow. Version bumps change pubspec.yaml, so the CHANGELOG still gets
+  # validated with them.
   push:
     branches: [master]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.vscode/**'
+      - '.github/workflows/publish.yml'
   pull_request:
     branches: [master]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.vscode/**'
+      - '.github/workflows/publish.yml'
   schedule:
     # Weekly, to catch regressions in new Dart SDK releases.
     - cron: '0 6 * * 1'
