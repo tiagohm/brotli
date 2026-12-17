@@ -54,7 +54,10 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// blocks with codes of their own, and from level 5 literals are coded by
   /// context. Levels 10 and 11 search for the cheapest sequence of copies and
   /// literals, and split and cluster the blocks thoroughly: they compress best,
-  /// but five to ten times more slowly than level 9.
+  /// but five to ten times more slowly than level 9. They also use more memory:
+  /// besides the window, a table of `8 << windowBits` bytes (32 MiB for the
+  /// default window, 128 MiB for the largest), smaller only when [convert]
+  /// compresses an input of a single block (up to 64 KiB to 256 KiB).
   final int quality;
 
   /// The base-2 logarithm of the window size, from [minWindowBits] to

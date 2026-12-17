@@ -583,7 +583,7 @@ double? _computeDistanceCost(
           return null;
         }
 
-        (distPrefix, _) = prefixEncodeCopyDistance(distance, newParams.numDirectCodes, newParams.postfixBits);
+        distPrefix = distancePrefix(distance, newParams.numDirectCodes, newParams.postfixBits);
       }
 
       tmp.add(distPrefix & 0x3FF);
@@ -679,14 +679,10 @@ final class _BlockSplitIterator {
   if (origParams.postfixBits != params.postfixBits || origParams.numDirectCodes != params.numDirectCodes) {
     for (var i = 0; i < numCommands; i++) {
       if (commands.copyLength(i) != 0 && commands.cmdPrefix[i] >= 128) {
-        final (prefix, extra) = prefixEncodeCopyDistance(
-          commands.restoreDistanceCode(i, origParams),
-          params.numDirectCodes,
-          params.postfixBits,
-        );
+        final distance = commands.restoreDistanceCode(i, origParams);
 
-        commands.distPrefix[i] = prefix;
-        commands.distExtra[i] = extra;
+        commands.distPrefix[i] = distancePrefix(distance, params.numDirectCodes, params.postfixBits);
+        commands.distExtra[i] = distanceExtraBits(distance, params.numDirectCodes, params.postfixBits);
       }
     }
   }

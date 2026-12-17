@@ -680,15 +680,19 @@ final class _CostModel {
     }
   }
 
-  /// The cumulative costs, with Kahan summation in single precision.
-  void _accumulateLiteralCosts(Float32List costs, int Function(int i) at) {
+  /// The cumulative costs of the literals at [position], with the cost of
+  /// each byte value in [costs], or of each literal if [ringBuffer] is null,
+  /// with Kahan summation in single precision.
+  void _accumulateLiteralCosts(Float32List costs, Uint8List? ringBuffer, int position, int mask) {
     final literalCosts = _literalCosts;
     var literalCarry = 0.0;
 
     literalCosts[0] = 0;
 
     for (var i = 0; i < _numBytes; i++) {
-      literalCarry = _f32(literalCarry + costs[at(i)]);
+      final cost = ringBuffer == null ? costs[i] : costs[ringBuffer[(position + i) & mask]];
+
+      literalCarry = _f32(literalCarry + cost);
       literalCosts[i + 1] = literalCosts[i] + literalCarry;
       literalCarry = _f32(literalCarry - _f32(literalCosts[i + 1] - literalCosts[i]));
     }
@@ -742,7 +746,7 @@ final class _CostModel {
     }
 
     _minCostCmd = minCostCmd;
-    _accumulateLiteralCosts(costLiteral, (i) => ringBuffer[(position + i) & mask]);
+    _accumulateLiteralCosts(costLiteral, ringBuffer, position, mask);
   }
 
   /// `ZopfliCostModelSetFromLiteralCosts`.
@@ -750,7 +754,7 @@ final class _CostModel {
     final costs = Float32List(_numBytes);
 
     estimateBitCostsForLiterals(position, _numBytes, mask, ringBuffer, costs, 0);
-    _accumulateLiteralCosts(costs, (i) => i);
+    _accumulateLiteralCosts(costs, null, position, mask);
 
     for (var i = 0; i < numCommandSymbols; i++) {
       _costCmd[i] = fastLog2(11 + i);
@@ -1029,7 +1033,7 @@ final class _Zopfli {
         final isDictionaryMatch = distance > dictionaryStart;
         // The last distances were all tried: the normal distance code.
         final distCode = distance + numDistanceShortCodes - 1;
-        final (distSymbol, _) = prefixEncodeCopyDistance(distCode, dist.numDirectCodes, dist.postfixBits);
+        final distSymbol = distancePrefix(distCode, dist.numDirectCodes, dist.postfixBits);
         final distNumExtra = distSymbol >> 10;
         final distCost = _f32(_f32(baseCost + distNumExtra) + costDist[distSymbol & 0x3FF]);
         // All the copy lengths up to the longest one of this distance; only

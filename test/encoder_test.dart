@@ -65,11 +65,16 @@ void main() {
   group('output of the reference encoder', () {
     for (final MapEntry(key: name, value: configs) in _fixtures.entries) {
       for (final (quality, windowBits) in configs) {
-        test('$name, quality $quality, window $windowBits', () {
-          final encoder = BrotliEncoder(quality: quality, windowBits: windowBits);
+        test(
+          '$name, quality $quality, window $windowBits',
+          () {
+            final encoder = BrotliEncoder(quality: quality, windowBits: windowBits);
 
-          expect(encoder.convert(assets['$name.txt']!), assets['encoded/$name.q$quality.w$windowBits.br']);
-        });
+            expect(encoder.convert(assets['$name.txt']!), assets['encoded/$name.q$quality.w$windowBits.br']);
+          },
+          // Levels 10 and 11 take seconds per MB on the web, close to the timeout.
+          skip: _isWeb && quality >= 10 && _largeTexts.contains(name) ? 'Too slow on the web' : false,
+        );
       }
     }
 

@@ -145,10 +145,8 @@ final class Commands {
 
   /// `PrefixEncodeCopyDistance`.
   void _prefixEncodeCopyDistance(int i, int distanceCode, int numDirectCodes, int postfixBits) {
-    final (prefix, extra) = prefixEncodeCopyDistance(distanceCode, numDirectCodes, postfixBits);
-
-    distPrefix[i] = prefix;
-    distExtra[i] = extra;
+    distPrefix[i] = distancePrefix(distanceCode, numDirectCodes, postfixBits);
+    distExtra[i] = distanceExtraBits(distanceCode, numDirectCodes, postfixBits);
   }
 
   /// `CommandRestoreDistanceCode`.
@@ -192,23 +190,34 @@ final class Commands {
   }
 }
 
-/// `PrefixEncodeCopyDistance`: the distance symbol of [distanceCode], with
-/// its number of extra bits in bits 10 and up, and the extra bits.
-(int, int) prefixEncodeCopyDistance(int distanceCode, int numDirectCodes, int postfixBits) {
+/// The distance symbol of [distanceCode], with its number of extra bits in
+/// bits 10 and up (`PrefixEncodeCopyDistance`).
+int distancePrefix(int distanceCode, int numDirectCodes, int postfixBits) {
   if (distanceCode < numDistanceShortCodes + numDirectCodes) {
-    return (distanceCode, 0);
+    return distanceCode;
   }
 
   final dist = (1 << (postfixBits + 2)) + (distanceCode - numDistanceShortCodes - numDirectCodes);
   final bucket = log2FloorNonZero(dist) - 1;
-  final postfixMask = (1 << postfixBits) - 1;
-  final postfix = dist & postfixMask;
+  final postfix = dist & ((1 << postfixBits) - 1);
   final prefix = (dist >> bucket) & 1;
-  final offset = (2 + prefix) << bucket;
   final nbits = bucket - postfixBits;
 
-  return (
-    (nbits << 10) | (numDistanceShortCodes + numDirectCodes + ((2 * (nbits - 1) + prefix) << postfixBits) + postfix),
-    (dist - offset) >> postfixBits,
-  );
+  return (nbits << 10) |
+      (numDistanceShortCodes + numDirectCodes + ((2 * (nbits - 1) + prefix) << postfixBits) + postfix);
+}
+
+/// The extra bits of the distance symbol of [distanceCode]
+/// (`PrefixEncodeCopyDistance`).
+int distanceExtraBits(int distanceCode, int numDirectCodes, int postfixBits) {
+  if (distanceCode < numDistanceShortCodes + numDirectCodes) {
+    return 0;
+  }
+
+  final dist = (1 << (postfixBits + 2)) + (distanceCode - numDistanceShortCodes - numDirectCodes);
+  final bucket = log2FloorNonZero(dist) - 1;
+  final prefix = (dist >> bucket) & 1;
+  final offset = (2 + prefix) << bucket;
+
+  return (dist - offset) >> postfixBits;
 }
