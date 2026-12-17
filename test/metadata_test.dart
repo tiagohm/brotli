@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:brotli/brotli.dart';
+import 'package:brotli/src/decoder/decode.dart';
 import 'package:test/test.dart';
 
 import 'support/assets.dart';
@@ -81,7 +83,7 @@ void main() {
           ..addMetadata(metadata)
           ..close();
 
-        expect(BrotliDecoder(onMetadata: received.add).convert(output.takeBytes()), unicode);
+        expect(BrotliDecoder(onMetadata: (m, _) => received.add(m)).convert(output.takeBytes()), unicode);
         expect(received, [metadata], reason: 'length $length');
       }
     });
@@ -89,7 +91,10 @@ void main() {
     test('rejects metadata longer than 16 MiB', () {
       final sink = brotli.encoder.startChunkedConversion(_OutputSink(BytesBuilder()));
 
-      expect(() => sink.addMetadata(Uint8List(BrotliEncoderSink.maxMetadataLength + 1)), throwsArgumentError);
+      expect(
+        () => sink.addMetadata(Uint8List(BrotliEncoderSink.maxMetadataLength + 1)),
+        throwsA(isRangeError.having((e) => e.invalidValue, 'invalidValue', BrotliEncoderSink.maxMetadataLength + 1)),
+      );
 
       // The stream can go on.
       sink
@@ -151,7 +156,11 @@ void main() {
           final output = BytesBuilder();
           final received = <(int, List<int>)>[];
           final sink = BrotliDecoder(
-            onMetadata: (metadata) => received.add((output.length, metadata)),
+            onMetadata: (metadata, position) {
+              // The data before it was added to the output sink.
+              expect(output.length, position);
+              received.add((position, metadata));
+            },
           ).startChunkedConversion(_OutputSink(output));
           var start = 0;
 
@@ -180,10 +189,20 @@ void main() {
           );
         }
 
-        final received = <Uint8List>[];
+        final received = <(int, List<int>)>[];
 
-        expect(BrotliDecoder(onMetadata: received.add).convert(input), unicode);
-        expect(received, [for (final (_, metadata) in expectedMetadata()) metadata], reason: 'quality $quality');
+        // convert gives the positions in its output too.
+        expect(BrotliDecoder(onMetadata: (m, position) => received.add((position, m))).convert(input), unicode);
+        expect(
+          [for (final (position, _) in received) position],
+          [for (final (position, _) in expectedMetadata()) position],
+          reason: 'quality $quality',
+        );
+        expect(
+          [for (final (_, metadata) in received) metadata],
+          [for (final (_, metadata) in expectedMetadata()) metadata],
+          reason: 'quality $quality',
+        );
       }
     });
 
@@ -191,7 +210,9 @@ void main() {
       for (final quality in [0, 1, 2, 4, 5, 9, 11]) {
         final decoded = BytesBuilder();
         final received = <Uint8List>[];
-        final decoder = BrotliDecoder(onMetadata: received.add).startChunkedConversion(_OutputSink(decoded));
+        final decoder = BrotliDecoder(
+          onMetadata: (m, _) => received.add(m),
+        ).startChunkedConversion(_OutputSink(decoded));
         final sink = BrotliEncoder(quality: quality).startChunkedConversion(_CallbackSink(decoder.add));
 
         for (var i = 0; i < 5; i++) {
@@ -228,7 +249,7 @@ void main() {
 
       final received = <Uint8List>[];
 
-      BrotliDecoder(onMetadata: received.add).convert(output.takeBytes());
+      BrotliDecoder(onMetadata: (m, _) => received.add(m)).convert(output.takeBytes());
 
       expect(received, isEmpty);
     });
@@ -241,7 +262,7 @@ void main() {
 
     test('fails decoding when it throws', () {
       final input = assets['encoded/unicode.metadata.q5.w16.br']!;
-      final decoder = BrotliDecoder(onMetadata: (_) => throw StateError('no metadata'));
+      final decoder = BrotliDecoder(onMetadata: (_, _) => throw StateError('no metadata'));
 
       expect(() => decoder.convert(input), throwsStateError);
 
@@ -250,12 +271,69 @@ void main() {
       expect(() => sink.add(input), throwsStateError);
     });
 
+    test('fails a transformed stream when it throws, which still ends', () async {
+      final input = assets['encoded/unicode.metadata.q5.w16.br']!;
+      final events = <Object>[];
+      final done = Completer<void>();
+
+      Stream<List<int>>.fromIterable([input.sublist(0, 100), input.sublist(100)])
+          .transform(BrotliDecoder(onMetadata: (_, _) => throw const FormatException('Bad metadata')))
+          .listen((_) {}, onError: events.add, onDone: done.complete);
+      await done.future;
+
+      expect(events, [isFormatException]);
+    });
+
+    test('gives positions that hold for a paused listener', () async {
+      final input = assets['encoded/unicode.metadata.q5.w16.br']!;
+      final positions = <int>[];
+      final received = BytesBuilder();
+
+      // The stream is paused while the loop awaits, so the data comes later
+      // than the metadata after it.
+      await for (final chunk in Stream<List<int>>.value(
+        input,
+      ).transform(BrotliDecoder(onMetadata: (_, position) => positions.add(position)))) {
+        await Future<void>.delayed(Duration.zero);
+        received.add(chunk);
+      }
+
+      expect(received.takeBytes(), unicode);
+      expect(positions, [for (final (position, _) in expectedMetadata()) position]);
+    });
+
+    test('keeps a buffer as large as the metadata received, not as declared', () {
+      final output = BytesBuilder();
+
+      brotli.encoder.startChunkedConversion(_OutputSink(output))
+        ..addMetadata(Uint8List(BrotliEncoderSink.maxMetadataLength))
+        ..close();
+
+      final encoded = output.takeBytes();
+      final decoder = StreamDecoder((_) {}, onMetadata: (_, _) {});
+
+      // Only the header and 3000 bytes of the 16 MiB.
+      decoder.add(encoded, 0, 3000);
+
+      expect(decoder.retainedMetadata, lessThanOrEqualTo(8192));
+
+      // The rest is received, and fills the buffer exactly.
+      final received = <Uint8List>[];
+      final whole = StreamDecoder((_) {}, onMetadata: (m, _) => received.add(m))
+        ..add(encoded, 0, 3000)
+        ..add(encoded, 3000)
+        ..close();
+
+      expect(whole.isDone, isTrue);
+      expect(received.single, hasLength(BrotliEncoderSink.maxMetadataLength));
+    });
+
     test('cannot add input to the decoder', () {
       late ByteConversionSink sink;
       Object? error;
 
       sink = BrotliDecoder(
-        onMetadata: (_) {
+        onMetadata: (_, _) {
           try {
             sink.add([0]);
           } on Object catch (e) {

@@ -30,6 +30,9 @@ const _readDistance = 15;
 // it written, so `_decompress` returns to hand it over.
 const _metadataDone = 16;
 
+/// The size of the buffer for the content of a metadata block, at first.
+const _initialMetadataCapacity = 1024;
+
 const _maxHuffmanTableSize = [
   256, 402, 436, 468, 500, 534, 566, 598, //
   630, 662, 694, 726, 758, 790, 822, 854, //
@@ -727,7 +730,11 @@ void _readNextMetablockHeader(State s) {
 
   if (s.isMetadata != 0) {
     if (s.keepsMetadata != 0) {
-      s.metadata = Uint8List(s.metaBlockLength);
+      // The buffer grows as the content is read: a header declaring 16 MiB
+      // doesn't take 16 MiB before they are received.
+      s
+        ..metadataLength = s.metaBlockLength
+        ..metadata = Uint8List(min(s.metaBlockLength, _initialMetadataCapacity));
     }
 
     return;
@@ -1330,7 +1337,8 @@ void _decompress(State s) {
           continue;
         }
 
-        final metadata = s.metadata;
+        final metadataLength = s.metadataLength;
+        var metadata = s.metadata;
 
         while (s.metaBlockLength > 0) {
           _checkpoint(s);
@@ -1339,11 +1347,20 @@ void _decompress(State s) {
 
           // Going back to a checkpoint restores the remaining length, so the
           // bytes read again land where they were.
-          metadata[metadata.length - s.metaBlockLength] = _readFewBits(s, 8);
+          final index = metadataLength - s.metaBlockLength;
+
+          if (index == metadata.length) {
+            // Doubled, up to the length of the block: it grows with the
+            // input received, which ends up filling it exactly.
+            metadata = Uint8List(min(2 * index, metadataLength))..setRange(0, index, metadata);
+            s.metadata = metadata;
+          }
+
+          metadata[index] = _readFewBits(s, 8);
           s.metaBlockLength--;
         }
 
-        if (metadata.isEmpty) {
+        if (metadataLength == 0) {
           // Encoders also use empty metadata blocks as padding when they
           // flush: not reported.
           s.runningState = _blockStart;
@@ -2101,7 +2118,8 @@ const _outputChunkSize = 16384;
 /// With `maxOutputLength`, a stream declaring more decompressed bytes is
 /// rejected with a [BrotliLimitException] before they are decoded. With
 /// `onMetadata`, the content of each non-empty metadata block is handed to
-/// it, after the output decoded before the block.
+/// it with its position (the number of decompressed bytes before it), after
+/// the output decoded before the block.
 final class StreamDecoder {
   /// Creates a decoder for input that is [add]ed in chunks, then [close]d.
   StreamDecoder(
@@ -2109,7 +2127,7 @@ final class StreamDecoder {
     List<int> compoundDictionary = const [],
     bool largeWindow = false,
     int? maxOutputLength,
-    void Function(Uint8List metadata)? onMetadata,
+    void Function(Uint8List metadata, int position)? onMetadata,
   }) : this._(
          InputStream.streaming(),
          onChunk,
@@ -2125,7 +2143,7 @@ final class StreamDecoder {
     required List<int> compoundDictionary,
     required bool largeWindow,
     required int? maxOutputLength,
-    required void Function(Uint8List metadata)? onMetadata,
+    required void Function(Uint8List metadata, int position)? onMetadata,
   }) : _onMetadata = onMetadata {
     if (compoundDictionary.isNotEmpty) {
       _attachDictionaryChunk(_s, compoundDictionary);
@@ -2137,6 +2155,8 @@ final class StreamDecoder {
     }
 
     if (maxOutputLength != null) {
+      // Negative values mean "no limit" in the state.
+      RangeError.checkNotNegative(maxOutputLength, 'maxOutputLength');
       _s.maxOutputLength = maxOutputLength;
     }
 
@@ -2150,9 +2170,12 @@ final class StreamDecoder {
   final _s = State();
   final InputStream _input;
   final void Function(Uint8List chunk) _onChunk;
-  final void Function(Uint8List metadata)? _onMetadata;
+  final void Function(Uint8List metadata, int position)? _onMetadata;
   var _chunk = Uint8List(0);
   var _emitted = 0;
+
+  /// The number of decompressed bytes handed to `onChunk`.
+  var _outputLength = 0;
   var _isDone = false;
   var _hasFailed = false;
   var _isDecoding = false;
@@ -2164,6 +2187,9 @@ final class StreamDecoder {
 
   /// Number of compressed bytes held in memory, for tests.
   int get retainedInput => _input.retained;
+
+  /// Size of the buffer of the metadata block being read, for tests.
+  int get retainedMetadata => _s.metadata.length;
 
   /// Adds `data[start:end]` to the input, and decodes as much as possible.
   ///
@@ -2265,7 +2291,7 @@ final class StreamDecoder {
 
         if (metadata != null) {
           s.completedMetadata = null;
-          _onMetadata!(metadata);
+          _onMetadata!(metadata, _outputLength);
         }
 
         if (s.runningState == _finished) {
@@ -2316,6 +2342,7 @@ final class StreamDecoder {
 
     if (used > _emitted) {
       _onChunk(_emitted == 0 && used == _chunk.length ? _chunk : Uint8List.sublistView(_chunk, _emitted, used));
+      _outputLength += used - _emitted;
       _emitted = used;
     }
   }
@@ -2330,7 +2357,7 @@ Uint8List decodeBytes(
   List<int> compoundDictionary = const [],
   bool largeWindow = false,
   int? maxOutputLength,
-  void Function(Uint8List metadata)? onMetadata,
+  void Function(Uint8List metadata, int position)? onMetadata,
 }) {
   final builder = BytesBuilder(copy: false);
 

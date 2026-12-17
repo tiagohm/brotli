@@ -18,8 +18,8 @@ final class BrotliException extends FormatException {
 ///
 /// The limit protects against "decompression bombs": small inputs that
 /// decompress to gigabytes. It's checked against the length that each part of
-/// the stream declares before it's decoded, so such an input is rejected
-/// before its data is decompressed.
+/// the stream declares before it's decoded, so the data past the limit is
+/// never decompressed.
 ///
 /// It's a [BrotliException], so code that rejects invalid data also rejects
 /// data that is too large; catch it first to tell them apart.

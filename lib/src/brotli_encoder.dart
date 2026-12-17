@@ -123,9 +123,10 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// more contexts. Without a hint, it takes as the length the input received
   /// when it compresses its first block (at most 256 KiB, plus the rest of the
   /// chunk being added), so a large input split in small chunks compresses
-  /// as a small one. With the length of the input as the hint, the output is
-  /// the same as the one of [convert]. It doesn't have to be exact, and
-  /// doesn't limit the input.
+  /// as a small one. With the length of the input as the hint, the encoder
+  /// makes the same choices as [convert], which knows it (though [convert]
+  /// stores empty input and data that doesn't compress in its own way). It
+  /// doesn't have to be exact, and doesn't limit the input.
   ///
   /// [convert] uses the length of its input instead.
   final int? sizeHint;
@@ -298,18 +299,13 @@ final class BrotliEncoderSink implements ByteConversionSink {
   /// data added before the metadata, and adding metadata often hurts
   /// compression. The metadata is stored as is, uncompressed.
   ///
-  /// Throws an [ArgumentError] if [metadata] is longer than
-  /// [maxMetadataLength].
+  /// Throws a [RangeError] if [metadata] is longer than [maxMetadataLength],
+  /// and a [StateError] if the sink is closed.
   void addMetadata(List<int> metadata) {
     _checkNotClosed();
 
-    if (metadata.length > maxMetadataLength) {
-      throw ArgumentError.value(
-        metadata,
-        'metadata',
-        'Metadata is longer than $maxMetadataLength bytes (${metadata.length})',
-      );
-    }
+    // The error holds the length, not the metadata, which can be large.
+    RangeError.checkValueInInterval(metadata.length, 0, maxMetadataLength, 'metadata.length');
 
     // The buffered input goes first, as it would have to the reference
     // encoder, which doesn't buffer it.

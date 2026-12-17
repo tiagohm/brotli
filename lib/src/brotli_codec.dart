@@ -172,27 +172,32 @@ final class BrotliDecoder extends Converter<List<int>, List<int>> {
   /// gigabytes, so set it when decoding untrusted data, such as HTTP
   /// responses, to keep it from taking all the memory: a larger output is
   /// rejected with a [BrotliLimitException]. Since each part of a stream
-  /// declares its length before its data, it's rejected before that data is
-  /// decompressed. When decoding a stream, the output emitted until then is
-  /// at most [maxDecodedLength] bytes.
+  /// declares its length before its data, the part that would go past the
+  /// limit is rejected before it's decompressed. When decoding a stream, the
+  /// output emitted until then is at most [maxDecodedLength] bytes.
   ///
-  /// The content of metadata blocks is not counted.
+  /// The content of metadata blocks is not counted: it takes as much memory
+  /// as the input it comes from, at most 16 MiB per block, and only with
+  /// [onMetadata].
   final int? maxDecodedLength;
 
-  /// Called with the content of each metadata block of the stream, if not
-  /// `null`.
+  /// Called with the content of each metadata block of the stream, and its
+  /// position: the number of decompressed bytes before it.
   ///
   /// Brotli streams can carry metadata blocks, which decoders otherwise skip:
-  /// see [BrotliEncoderSink.addMetadata]. This is called, with the whole
-  /// block, once all the decompressed bytes before it have been output, so it
-  /// can mark positions in the output, such as the end of each message.
+  /// see [BrotliEncoderSink.addMetadata]. This is called with the whole block
+  /// once it's decoded, after the bytes before it have been added to the
+  /// output sink. With the position, the metadata can mark places in the
+  /// output, such as the end of each message, however the output is
+  /// consumed: a listener of a transformed stream may receive those bytes
+  /// later, since a paused stream (as in an `await for` loop) queues them.
   /// Empty metadata blocks, which encoders also write as padding when they
   /// flush, are not reported.
   ///
   /// It's called synchronously while decoding, and must not add input to the
   /// sink returned by [startChunkedConversion], nor close it. If it throws,
   /// decoding fails with that error.
-  final void Function(Uint8List metadata)? onMetadata;
+  final void Function(Uint8List metadata, int position)? onMetadata;
 
   /// Decodes the Brotli-compressed [input] bytes.
   ///
@@ -273,10 +278,11 @@ final class _BrotliDecoderSink implements ByteConversionSink {
     if (sink is EventSink<List<int>>) {
       // When transforming a stream, report the error and still end the
       // stream: a `Stream.transform` doesn't close its output when closing
-      // the sink throws.
+      // the sink throws. Any error, not only a BrotliException: one from
+      // `onMetadata`, for instance.
       try {
         _decoder.close();
-      } on BrotliException catch (error, stackTrace) {
+      } on Object catch (error, stackTrace) {
         sink.addError(error, stackTrace);
       }
     } else {

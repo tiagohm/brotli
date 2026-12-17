@@ -119,9 +119,9 @@ await File('data.txt')
     .pipe(File('data.txt.br').openWrite());
 ```
 
-From level 4, inputs of 1 MiB or more compress better when the encoder knows
-their size. `convert` knows it; for a stream, pass it as `sizeHint`, and the
-output is the same as the one of `convert`:
+From level 4, the encoder compresses inputs of 1 MiB or more differently, when
+it knows their size. `convert` knows it; for a stream, pass it as `sizeHint`, so
+that the encoder makes the same choices as `convert`:
 
 ```dart
 final file = File('data.txt');
@@ -180,8 +180,8 @@ final compressed = await Isolate.run(() => const BrotliEncoder(quality: 9).conve
 
 Brotli streams can carry metadata blocks, which decoders skip: they don't change
 the decompressed data. `addMetadata` writes one after the data added so far, and
-the `onMetadata` callback of a decoder receives each one, once the data before
-it has been decoded:
+the `onMetadata` callback of a decoder receives each one, with its position in
+the decompressed data, once the data before it has been decoded:
 
 ```dart
 final sink = brotli.encoder.startChunkedConversion(socket);
@@ -190,11 +190,17 @@ sink
   ..add(utf8.encode('first message'))
   ..addMetadata(utf8.encode('end of message 1')); // Also flushes.
 
-// On the other side:
-final decoder = BrotliDecoder(onMetadata: (metadata) => print(utf8.decode(metadata)));
+// On the other side, `position` is the number of decompressed bytes before the
+// metadata:
+final decoder = BrotliDecoder(
+  onMetadata: (metadata, position) => print('${utf8.decode(metadata)} after $position bytes'),
+);
 ```
 
-Metadata blocks hold up to 16 MiB each, stored without compression.
+The callback is called as soon as the metadata is decoded, which can be before a
+listener of a transformed stream receives the data before it, if the stream is
+paused: rely on the position rather than on the order of the events. Metadata
+blocks hold up to 16 MiB each, stored without compression.
 
 ### Compound dictionaries
 
@@ -236,9 +242,9 @@ try {
 }
 ```
 
-Since every part of a stream declares its length before its data, a stream that
-is too large is rejected before it is decompressed, whether it's decoded at once
-or as a stream. A `BrotliLimitException` is a `BrotliException`, so code that
+Since every part of a stream declares its length before its data, the part
+that would go past the limit is rejected before it is decompressed, whether the
+stream is decoded at once or as a stream. A `BrotliLimitException` is a `BrotliException`, so code that
 rejects invalid data rejects it too.
 
 ### Error handling

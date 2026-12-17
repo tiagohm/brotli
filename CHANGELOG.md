@@ -13,17 +13,17 @@
 - The encoder takes the other parameters of the reference encoder that change
   its output: `mode` (`BrotliEncoderMode.generic`, `text` or `font`, for
   WOFF 2.0 fonts) and `sizeHint`, the expected size of a stream, with which a
-  chunked conversion gives the output of `convert`. `BrotliCodec` takes the
+  chunked conversion makes the same choices as `convert`. `BrotliCodec` takes the
   `mode` too. `BrotliEncoder.maxCompressedLength` gives the largest output of
   `convert` for an input length (`BrotliEncoderMaxCompressedSize`).
 - New `maxDecodedLength` option in `BrotliCodec` and `BrotliDecoder`, to decode
   untrusted data safely: a stream that decompresses to more bytes is rejected
-  with a `BrotliLimitException` (a `BrotliException`), before its data is
-  decompressed, since each meta-block declares its length first.
+  with a `BrotliLimitException` (a `BrotliException`), before the data past
+  the limit is decompressed, since each meta-block declares its length first.
 - Metadata blocks. `BrotliEncoderSink.addMetadata` writes one after the data
   added so far (`BROTLI_OPERATION_EMIT_METADATA`), and the new `onMetadata`
-  callback of `BrotliDecoder` receives the content of each one, once the data
-  before it has been output.
+  callback of `BrotliDecoder` receives the content of each one and its
+  position in the decompressed data, once the data before it has been output.
 - Streams are now decoded as their input arrives. Before, the chunked
   conversion sink (used by `brotli.decoder.bind`, `Stream.transform` and
   `decodeStream`) collected the whole compressed input and only decoded it when

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:brotli/brotli.dart';
+import 'package:brotli/src/decoder/decode.dart';
 import 'package:test/test.dart';
 
 import 'support/assets.dart';
@@ -104,13 +105,14 @@ void main() {
         ..close();
 
       expect(
-        BrotliDecoder(maxDecodedLength: 5, onMetadata: received.add).convert(output.takeBytes()),
+        BrotliDecoder(maxDecodedLength: 5, onMetadata: (m, _) => received.add(m)).convert(output.takeBytes()),
         utf8.encode('hello'),
       );
       expect(received.single, hasLength(5000));
     });
 
     test('must not be negative', () {
+      expect(() => StreamDecoder((_) {}, maxOutputLength: -1), throwsRangeError);
       expect(() => const BrotliDecoder(maxDecodedLength: -1).convert([6]), throwsRangeError);
       expect(
         () => const BrotliDecoder(maxDecodedLength: -1).startChunkedConversion(_OutputSink(BytesBuilder())),
