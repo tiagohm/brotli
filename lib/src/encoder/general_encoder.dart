@@ -23,6 +23,10 @@ import 'zopfli.dart';
 /// Below it, there is no block splitting (`MIN_QUALITY_FOR_BLOCK_SPLIT`).
 const _minQualityForBlockSplit = 4;
 
+/// From it, the distance parameters may be other than 0
+/// (`MIN_QUALITY_FOR_NONZERO_DISTANCE_PARAMS`).
+const _minQualityForNonzeroDistanceParams = 4;
+
 /// The largest number of literals and commands kept before a meta-block is
 /// written, without block splitting (`MAX_NUM_DELAYED_SYMBOLS`).
 const _maxNumDelayedSymbols = 0x2FFF;
@@ -87,11 +91,14 @@ int _wrapPosition(int position) {
 }
 
 /// Compresses a stream at a quality from 2 to 11.
+///
+/// With `isFont` (`BROTLI_MODE_FONT`), distances are coded with 1 postfix bit
+/// and 12 direct codes from quality 4, as `ChooseDistanceParams`.
 final class GeneralEncoder implements StreamEncoder {
-  GeneralEncoder({required this.quality, required this.windowBits, this.sizeHint = 0})
+  GeneralEncoder({required this.quality, required this.windowBits, this.sizeHint = 0, bool isFont = false})
     : assert(quality >= 2 && quality <= 11),
       lgblock = _computeLgBlock(quality, windowBits),
-      dist = DistanceParams(0, 0) {
+      dist = isFont && quality >= _minQualityForNonzeroDistanceParams ? DistanceParams(1, 12) : DistanceParams(0, 0) {
     final rbBits = 1 + (windowBits > lgblock ? windowBits : lgblock);
 
     _ringBuffer = RingBuffer(rbBits, lgblock);
@@ -172,6 +179,37 @@ final class GeneralEncoder implements StreamEncoder {
 
     try {
       _compressStream(data, start, end, operation, onOutput);
+    } catch (_) {
+      _hasFailed = true;
+      rethrow;
+    }
+  }
+
+  /// As `ProcessMetadata`: the input given so far ends a meta-block, without
+  /// padding, then the metadata block follows.
+  @override
+  void emitMetadata(Uint8List data, int start, int end, void Function(Uint8List bytes) onOutput) {
+    if (_isFinished) {
+      throw StateError('The stream is already finished');
+    }
+
+    if (_hasFailed) {
+      throw StateError('The stream failed: its output could not be written');
+    }
+
+    try {
+      // The first meta-block may be written here.
+      _updateSizeHint(0);
+
+      if (_inputPos != _lastFlushPos) {
+        _encodeData(false, true, onOutput);
+      }
+
+      final block = metadataBlock(_lastBytes, _lastBytesBits, data, start, end);
+
+      _lastBytes = 0;
+      _lastBytesBits = 0;
+      onOutput(block);
     } catch (_) {
       _hasFailed = true;
       rethrow;

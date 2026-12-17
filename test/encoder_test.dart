@@ -59,7 +59,129 @@ void main() {
       for (final name in _texts) '$name.txt',
       for (final q in zerosQualities) 'encoded/zeros.q$q.w22.br',
       for (final q in flushQualities) 'encoded/alice.flushed.q$q.w16.br',
+      for (final MapEntry(key: name, value: configs) in fontFixtures.entries)
+        for (final (q, w) in configs) 'encoded/$name.font.q$q.w$w.br',
     ]);
+  });
+
+  group('mode', () {
+    for (final MapEntry(key: name, value: configs) in fontFixtures.entries) {
+      for (final (quality, windowBits) in configs) {
+        test('font gives the output of the reference encoder ($name, quality $quality, window $windowBits)', () {
+          final encoder = BrotliEncoder(quality: quality, windowBits: windowBits, mode: BrotliEncoderMode.font);
+          final input = assets['$name.txt']!;
+          final encoded = encoder.convert(input);
+
+          expect(encoded, assets['encoded/$name.font.q$quality.w$windowBits.br']);
+          expect(brotli.decode(encoded), input);
+
+          // So does a chunked conversion.
+          expect(_encodeInChunks(encoder, input, [5000]), encoded);
+        });
+      }
+    }
+
+    test('font only changes the output from quality 4', () {
+      final input = assets['unicode.txt']!;
+
+      for (final quality in _qualities) {
+        final generic = BrotliEncoder(quality: quality).convert(input);
+        final font = BrotliEncoder(quality: quality, mode: BrotliEncoderMode.font).convert(input);
+
+        if (quality < 4) {
+          expect(font, generic, reason: 'quality $quality');
+        } else {
+          expect(font, isNot(generic), reason: 'quality $quality');
+        }
+      }
+    });
+
+    test('text gives the same output as generic', () {
+      final input = assets['unicode.txt']!;
+
+      for (final quality in _qualities) {
+        expect(
+          BrotliEncoder(quality: quality, mode: BrotliEncoderMode.text).convert(input),
+          BrotliEncoder(quality: quality).convert(input),
+          reason: 'quality $quality',
+        );
+      }
+    });
+
+    test('is passed by the codec to its encoder', () {
+      expect(const BrotliCodec(mode: BrotliEncoderMode.font).encoder.mode, BrotliEncoderMode.font);
+      expect(brotli.encoder.mode, BrotliEncoderMode.generic);
+    });
+  });
+
+  group('sizeHint', () {
+    test('with the length of the input, a chunked conversion gives the output of convert', () {
+      // From 1 MiB, the size of the input changes the hashers and the
+      // context modeling.
+      final input = assets['world192.txt']!;
+
+      for (final quality in _isWeb ? [4] : [4, 5, 6]) {
+        final expected = BrotliEncoder(quality: quality).convert(input);
+        final hinted = BrotliEncoder(quality: quality, sizeHint: input.length);
+
+        expect(_encodeInChunks(hinted, input, [10000]), expected, reason: 'quality $quality');
+
+        // Without the hint, the encoder guesses a small input.
+        expect(
+          _encodeInChunks(BrotliEncoder(quality: quality), input, [10000]),
+          isNot(expected),
+          reason: 'quality $quality',
+        );
+      }
+    });
+
+    test("doesn't have to be exact", () {
+      final input = assets['alice.txt']!;
+
+      // Hints of 2^30 or more act as 2^30, as in the reference encoder.
+      for (final sizeHint in [0, 1, 1 << 20, 5000000000]) {
+        for (final quality in [1, 4, 9]) {
+          final encoded = _encodeInChunks(BrotliEncoder(quality: quality, sizeHint: sizeHint), input, [7000]);
+
+          expect(brotli.decode(encoded), input, reason: 'quality $quality, size hint $sizeHint');
+        }
+      }
+    });
+
+    test('must not be negative', () {
+      expect(() => const BrotliEncoder(sizeHint: -1).convert(const [1]), throwsRangeError);
+      expect(
+        () => const BrotliEncoder(sizeHint: -1).startChunkedConversion(_OutputSink(BytesBuilder())),
+        throwsRangeError,
+      );
+    });
+  });
+
+  group('maxCompressedLength', () {
+    test('is the one of the reference encoder', () {
+      expect(BrotliEncoder.maxCompressedLength(0), 2);
+      expect(BrotliEncoder.maxCompressedLength(1), 7);
+      expect(BrotliEncoder.maxCompressedLength(16384), 16384 + 10);
+      expect(BrotliEncoder.maxCompressedLength(1 << 24), (1 << 24) + 6 + 4096);
+      expect(() => BrotliEncoder.maxCompressedLength(-1), throwsRangeError);
+    });
+
+    test('bounds the output of convert', () {
+      final random = Random(11);
+
+      for (final length in [0, 1, 100, 16384, 70000]) {
+        // Random bytes don't compress.
+        final input = Uint8List.fromList([for (var i = 0; i < length; i++) random.nextInt(256)]);
+
+        for (final quality in _qualities) {
+          expect(
+            BrotliEncoder(quality: quality).convert(input).length,
+            lessThanOrEqualTo(BrotliEncoder.maxCompressedLength(length)),
+            reason: 'length $length, quality $quality',
+          );
+        }
+      }
+    });
   });
 
   group('output of the reference encoder', () {

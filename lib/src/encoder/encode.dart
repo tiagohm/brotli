@@ -8,11 +8,15 @@ import 'dart:typed_data';
 import 'bit_writer.dart';
 import 'compress_fragment.dart';
 import 'compress_fragment_two_pass.dart';
+import 'fast_log.dart';
 import 'general_encoder.dart';
 
 /// The smallest and largest window sizes, in bits.
 const minWindowBits = 10;
 const maxWindowBits = 24;
+
+/// The largest content of a metadata block.
+const maxMetadataLength = 1 << 24;
 
 /// What to do after compressing the input of a call.
 enum EncoderOperation {
@@ -46,13 +50,64 @@ abstract interface class StreamEncoder {
     EncoderOperation operation,
     void Function(Uint8List bytes) onOutput,
   );
+
+  /// Compresses the input given so far, then writes `data[start:end]`, at
+  /// most [maxMetadataLength] bytes, as a metadata block
+  /// (`BROTLI_OPERATION_EMIT_METADATA`).
+  ///
+  /// Fails as [compress].
+  void emitMetadata(Uint8List data, int start, int end, void Function(Uint8List bytes) onOutput);
 }
 
 /// A stream encoder for [quality], as `BrotliEncoderCompressStream`: with
-/// [sizeHint], the expected size of the input, or 0 if unknown.
-StreamEncoder createStreamEncoder({required int quality, required int windowBits, int sizeHint = 0}) => quality < 2
+/// [sizeHint], the expected size of the input, or 0 if unknown, and the
+/// distance parameters of fonts if [isFont] (`BROTLI_MODE_FONT`).
+StreamEncoder createStreamEncoder({
+  required int quality,
+  required int windowBits,
+  int sizeHint = 0,
+  bool isFont = false,
+}) => quality < 2
     ? FastEncoder(quality: quality, windowBits: windowBits)
-    : GeneralEncoder(quality: quality, windowBits: windowBits, sizeHint: sizeHint);
+    : GeneralEncoder(quality: quality, windowBits: windowBits, sizeHint: sizeHint, isFont: isFont);
+
+/// The metadata block holding `data[start:end]`, after the [lastBytesBits]
+/// bits of [lastBytes] still to output (`WriteMetadataHeader`, then the
+/// content).
+Uint8List metadataBlock(int lastBytes, int lastBytesBits, Uint8List data, int start, int end) {
+  final length = end - start;
+  // The last bits and the header take at most 6 bytes, and the writer needs
+  // 8 more.
+  final writer = BitWriter(Uint8List(length + 14), lastBytesBits);
+
+  writer.buffer
+    ..[0] = lastBytes
+    ..[1] = lastBytes >> 8;
+
+  // ISLAST = 0, MNIBBLES = 11 (metadata), reserved = 0.
+  writer
+    ..writeBits(1, 0)
+    ..writeBits(2, 3)
+    ..writeBits(1, 0);
+
+  if (length == 0) {
+    // MSKIPBYTES = 0.
+    writer.writeBits(2, 0);
+  } else {
+    final bits = length == 1 ? 1 : log2FloorNonZero(length - 1) + 1;
+    final bytes = (bits + 7) >> 3;
+
+    writer
+      ..writeBits(2, bytes)
+      ..writeBits(8 * bytes, length - 1);
+  }
+
+  writer
+    ..alignToByte()
+    ..writeBytes(data, start, end);
+
+  return Uint8List.sublistView(writer.buffer, 0, writer.position >> 3);
+}
 
 /// Compresses a stream, at quality 0 or 1.
 ///
@@ -113,6 +168,30 @@ final class FastEncoder implements StreamEncoder {
 
     try {
       _compress(data, start, end, operation, onOutput);
+    } catch (_) {
+      _hasFailed = true;
+      rethrow;
+    }
+  }
+
+  @override
+  void emitMetadata(Uint8List data, int start, int end, void Function(Uint8List bytes) onOutput) {
+    if (_isFinished) {
+      throw StateError('The stream is already finished');
+    }
+
+    if (_hasFailed) {
+      throw StateError('The stream failed: its output could not be written');
+    }
+
+    // The input given so far is already compressed: write the block after it.
+    final block = metadataBlock(_lastBytes, _lastBytesBits, data, start, end);
+
+    _lastBytes = 0;
+    _lastBytesBits = 0;
+
+    try {
+      onOutput(block);
     } catch (_) {
       _hasFailed = true;
       rethrow;
@@ -257,7 +336,14 @@ final class FastEncoder implements StreamEncoder {
 /// Unlike a stream, an empty input becomes a single byte, and an output that
 /// would be larger than [maxCompressedSize] is replaced by the input stored
 /// without compression.
-Uint8List encodeBytes(Uint8List data, int start, int end, {required int quality, required int windowBits}) {
+Uint8List encodeBytes(
+  Uint8List data,
+  int start,
+  int end, {
+  required int quality,
+  required int windowBits,
+  bool isFont = false,
+}) {
   final length = end - start;
 
   if (length == 0) {
@@ -272,6 +358,7 @@ Uint8List encodeBytes(Uint8List data, int start, int end, {required int quality,
     quality: quality,
     windowBits: windowBits,
     sizeHint: length,
+    isFont: isFont,
   ).compress(data, start, end, EncoderOperation.finish, builder.add);
 
   if (builder.length > maxCompressedSize(length)) {
