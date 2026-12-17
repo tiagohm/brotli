@@ -60,16 +60,27 @@ abstract interface class StreamEncoder {
 }
 
 /// A stream encoder for [quality], as `BrotliEncoderCompressStream`: with
-/// [sizeHint], the expected size of the input, or 0 if unknown, and the
-/// distance parameters of fonts if [isFont] (`BROTLI_MODE_FONT`).
+/// [sizeHint], the expected size of the input, or 0 if unknown, the
+/// distance parameters of fonts if [isFont] (`BROTLI_MODE_FONT`), and the
+/// raw [compoundDictionary], if not empty, attached.
+///
+/// As in C, qualities 0 and 1 don't use the dictionary: their output is the
+/// same without it.
 StreamEncoder createStreamEncoder({
   required int quality,
   required int windowBits,
   int sizeHint = 0,
   bool isFont = false,
+  Uint8List? compoundDictionary,
 }) => quality < 2
     ? FastEncoder(quality: quality, windowBits: windowBits)
-    : GeneralEncoder(quality: quality, windowBits: windowBits, sizeHint: sizeHint, isFont: isFont);
+    : GeneralEncoder(
+        quality: quality,
+        windowBits: windowBits,
+        sizeHint: sizeHint,
+        isFont: isFont,
+        compoundDictionary: compoundDictionary,
+      );
 
 /// The metadata block holding `data[start:end]`, after the [lastBytesBits]
 /// bits of [lastBytes] still to output (`WriteMetadataHeader`, then the
@@ -335,7 +346,9 @@ final class FastEncoder implements StreamEncoder {
 ///
 /// Unlike a stream, an empty input becomes a single byte, and an output that
 /// would be larger than [maxCompressedSize] is replaced by the input stored
-/// without compression.
+/// without compression. With a [compoundDictionary], which
+/// `BrotliEncoderCompress` doesn't take, it's the same with the dictionary
+/// attached to its encoder.
 Uint8List encodeBytes(
   Uint8List data,
   int start,
@@ -343,6 +356,7 @@ Uint8List encodeBytes(
   required int quality,
   required int windowBits,
   bool isFont = false,
+  Uint8List? compoundDictionary,
 }) {
   final length = end - start;
 
@@ -359,6 +373,7 @@ Uint8List encodeBytes(
     windowBits: windowBits,
     sizeHint: length,
     isFont: isFont,
+    compoundDictionary: compoundDictionary,
   ).compress(data, start, end, EncoderOperation.finish, builder.add);
 
   if (builder.length > maxCompressedSize(length)) {

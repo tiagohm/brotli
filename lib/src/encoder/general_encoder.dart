@@ -13,6 +13,7 @@ import 'backward_references.dart';
 import 'bit_stream.dart';
 import 'bit_writer.dart';
 import 'command.dart';
+import 'compound_dictionary.dart';
 import 'encode.dart';
 import 'fast_log.dart';
 import 'hasher.dart';
@@ -93,12 +94,22 @@ int _wrapPosition(int position) {
 /// Compresses a stream at a quality from 2 to 11.
 ///
 /// With `isFont` (`BROTLI_MODE_FONT`), distances are coded with 1 postfix bit
-/// and 12 direct codes from quality 4, as `ChooseDistanceParams`.
+/// and 12 direct codes from quality 4, as `ChooseDistanceParams`. With a
+/// non-empty `compoundDictionary`, copies may come from it, as after
+/// `BrotliEncoderAttachPreparedDictionary` with a raw dictionary.
 final class GeneralEncoder implements StreamEncoder {
-  GeneralEncoder({required this.quality, required this.windowBits, this.sizeHint = 0, bool isFont = false})
-    : assert(quality >= 2 && quality <= 11),
-      lgblock = _computeLgBlock(quality, windowBits),
-      dist = isFont && quality >= _minQualityForNonzeroDistanceParams ? DistanceParams(1, 12) : DistanceParams(0, 0) {
+  GeneralEncoder({
+    required this.quality,
+    required this.windowBits,
+    this.sizeHint = 0,
+    bool isFont = false,
+    Uint8List? compoundDictionary,
+  }) : assert(quality >= 2 && quality <= 11),
+       _compoundDictionary = compoundDictionary == null || compoundDictionary.isEmpty
+           ? null
+           : CompoundDictionary(compoundDictionary),
+       lgblock = _computeLgBlock(quality, windowBits),
+       dist = isFont && quality >= _minQualityForNonzeroDistanceParams ? DistanceParams(1, 12) : DistanceParams(0, 0) {
     final rbBits = 1 + (windowBits > lgblock ? windowBits : lgblock);
 
     _ringBuffer = RingBuffer(rbBits, lgblock);
@@ -121,6 +132,9 @@ final class GeneralEncoder implements StreamEncoder {
   /// The base-2 logarithm of the input block size.
   final int lgblock;
   final DistanceParams dist;
+
+  /// The raw dictionary that copies may come from, or `null` for none.
+  final CompoundDictionary? _compoundDictionary;
 
   late final RingBuffer _ringBuffer;
   late final int _maxMetablockSize;
@@ -497,7 +511,8 @@ final class GeneralEncoder implements StreamEncoder {
   }
 
   /// `ExtendLastCommand`: extends the last copy with the input added since,
-  /// when it continues it. Returns the new number of bytes and position.
+  /// when it continues it, in the window or in the compound dictionary.
+  /// Returns the new number of bytes and position.
   (int, int) _extendLastCommand(int bytes, int wrappedLastProcessedPos) {
     final commands = _commands;
     final last = _references.numCommands - 1;
@@ -511,12 +526,32 @@ final class GeneralEncoder implements StreamEncoder {
     final distanceCode = commands.restoreDistanceCode(last, dist);
 
     if (distanceCode < numDistanceShortCodes || distanceCode - (numDistanceShortCodes - 1) == commandDistance) {
+      final compoundDictionary = _compoundDictionary;
+
       if (commandDistance <= maxDistance) {
         while (bytes != 0 &&
             data[wrappedLastProcessedPos & mask] == data[(wrappedLastProcessedPos - commandDistance) & mask]) {
           commands.copyLen[last]++;
           bytes--;
           wrappedLastProcessedPos++;
+        }
+      } else if (compoundDictionary != null) {
+        final size = compoundDictionary.size;
+
+        // A copy from the dictionary, which may go on to its end.
+        if (commandDistance - maxDistance - 1 < size && lastCopyLength < commandDistance - maxDistance) {
+          final source = compoundDictionary.source;
+          var offset = size - (commandDistance - maxDistance) + lastCopyLength;
+
+          while (bytes != 0 && data[wrappedLastProcessedPos & mask] == source[offset]) {
+            commands.copyLen[last]++;
+            bytes--;
+            wrappedLastProcessedPos++;
+
+            if (++offset == size) {
+              break;
+            }
+          }
         }
       }
 
@@ -608,6 +643,7 @@ final class GeneralEncoder implements StreamEncoder {
         _distanceCache,
         commands,
         references,
+        compoundDictionary: _compoundDictionary,
       );
     } else if (quality == 11) {
       createHqZopfliBackwardReferences(
@@ -621,6 +657,7 @@ final class GeneralEncoder implements StreamEncoder {
         _distanceCache,
         commands,
         references,
+        compoundDictionary: _compoundDictionary,
       );
     } else {
       createBackwardReferences(
@@ -635,6 +672,7 @@ final class GeneralEncoder implements StreamEncoder {
         _distanceCache,
         commands,
         references,
+        compoundDictionary: _compoundDictionary,
       );
     }
 

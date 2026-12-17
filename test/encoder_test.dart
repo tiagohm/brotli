@@ -61,7 +61,201 @@ void main() {
       for (final q in flushQualities) 'encoded/alice.flushed.q$q.w16.br',
       for (final MapEntry(key: name, value: configs) in fontFixtures.entries)
         for (final (q, w) in configs) 'encoded/$name.font.q$q.w$w.br',
+      for (final MapEntry(key: name, value: fixture) in dictionaryFixtures.entries) ...[
+        '${fixture.input}.txt',
+        '${fixture.dictionary.$1}.txt',
+        for (final (q, w) in fixture.configs) 'encoded/$name.q$q.w$w.br',
+      ],
+      for (final q in dictionaryFlushQualities) 'encoded/alice.dict_alice.flushed.q$q.w16.br',
     ]);
+  });
+
+  Uint8List dictionaryOf((String, int, int?) dictionary) {
+    final (name, start, end) = dictionary;
+    return Uint8List.sublistView(assets['$name.txt']!, start, end);
+  }
+
+  group('compoundDictionary', () {
+    for (final MapEntry(key: name, value: fixture) in dictionaryFixtures.entries) {
+      for (final (quality, windowBits) in fixture.configs) {
+        test('gives the output of the reference encoder ($name, quality $quality, window $windowBits)', () {
+          final input = assets['${fixture.input}.txt']!;
+          final dictionary = dictionaryOf(fixture.dictionary);
+          final encoder = BrotliEncoder(quality: quality, windowBits: windowBits, compoundDictionary: dictionary);
+          final encoded = encoder.convert(input);
+
+          expect(encoded, assets['encoded/$name.q$quality.w$windowBits.br']);
+          expect(BrotliDecoder(compoundDictionary: dictionary).convert(encoded), input);
+
+          // So does a chunked conversion, which knows the size of the input.
+          if (!_largeTexts.contains(fixture.input)) {
+            final hinted = BrotliEncoder(
+              quality: quality,
+              windowBits: windowBits,
+              sizeHint: input.length,
+              compoundDictionary: dictionary,
+            );
+
+            expect(_encodeInChunks(hinted, input, [5000]), encoded);
+          }
+        }, skip: _isWeb && quality >= 10 && _largeTexts.contains(fixture.input) ? 'Too slow on the web' : false);
+      }
+    }
+
+    test('gives the output of the reference encoder for a flushed stream', () {
+      final alice = assets['alice.txt']!;
+      final dictionary = dictionaryOf(dictionaryFixtures['alice.dict_alice']!.dictionary);
+
+      for (final quality in dictionaryFlushQualities) {
+        final output = BytesBuilder();
+        final sink = BrotliEncoder(
+          quality: quality,
+          windowBits: 16,
+          compoundDictionary: dictionary,
+        ).startChunkedConversion(_OutputSink(output));
+        var start = 0;
+
+        for (final offset in flushOffsets) {
+          sink
+            ..addSlice(alice, start, offset, false)
+            ..flush();
+          start = offset;
+        }
+
+        sink.addSlice(alice, start, alice.length, true);
+
+        final encoded = output.takeBytes();
+
+        expect(encoded, assets['encoded/alice.dict_alice.flushed.q$quality.w16.br'], reason: 'quality $quality');
+        expect(BrotliDecoder(compoundDictionary: dictionary).convert(encoded), alice, reason: 'quality $quality');
+      }
+    });
+
+    test('is not used at qualities 0 and 1', () {
+      final input = assets['alice.txt']!;
+      final dictionary = Uint8List.sublistView(input, 30000, 100000);
+
+      for (final quality in [0, 1]) {
+        final encoded = BrotliEncoder(quality: quality, compoundDictionary: dictionary).convert(input);
+
+        expect(encoded, BrotliEncoder(quality: quality).convert(input), reason: 'quality $quality');
+        expect(brotli.decode(encoded), input, reason: 'quality $quality');
+      }
+    });
+
+    test('compresses better data that resembles it', () {
+      final input = assets['alice.txt']!;
+      final dictionary = Uint8List.sublistView(input, 30000, 100000);
+
+      for (final quality in [5, 9, 11]) {
+        final encoded = BrotliEncoder(quality: quality, compoundDictionary: dictionary).convert(input);
+
+        expect(
+          encoded.length,
+          lessThan(BrotliEncoder(quality: quality).convert(input).length * 0.6),
+          reason: 'quality $quality',
+        );
+
+        // The data can't be decompressed without it.
+        Uint8List? decoded;
+
+        try {
+          decoded = brotli.decode(encoded);
+        } on BrotliException {
+          decoded = null;
+        }
+
+        expect(decoded, isNot(input), reason: 'quality $quality');
+      }
+    });
+
+    test('round-trips with dictionaries of any size', () {
+      final random = Random(5);
+      final words = [
+        for (var i = 0; i < 40; i++)
+          String.fromCharCodes([for (var j = 0; j < 2 + i % 7; j++) 97 + random.nextInt(26)]),
+      ];
+
+      Uint8List text(int length) {
+        final buffer = StringBuffer();
+
+        while (buffer.length < length) {
+          buffer
+            ..write(words[random.nextInt(words.length)])
+            ..write(random.nextInt(9) == 0 ? '.\n' : ' ');
+        }
+
+        return Uint8List.fromList(buffer.toString().codeUnits.sublist(0, length));
+      }
+
+      for (final dictionaryLength in [1, 7, 8, 9, 100, 5000, 70000]) {
+        final dictionary = text(dictionaryLength);
+
+        for (final inputLength in [0, 1, 50, 3000, 20000]) {
+          // The input, with parts of the dictionary in it.
+          final input = Uint8List.fromList([
+            ...text(inputLength ~/ 2),
+            ...dictionary.sublist(
+              dictionaryLength ~/ 3,
+              min(dictionaryLength, dictionaryLength ~/ 3 + inputLength ~/ 4),
+            ),
+            ...text(inputLength ~/ 4),
+          ]);
+
+          for (final quality in _qualities) {
+            for (final windowBits in [10, 18]) {
+              final reason =
+                  'dictionary of $dictionaryLength, input of ${input.length}, quality $quality, window $windowBits';
+              final encoder = BrotliEncoder(quality: quality, windowBits: windowBits, compoundDictionary: dictionary);
+              final encoded = encoder.convert(input);
+
+              expect(BrotliDecoder(compoundDictionary: dictionary).convert(encoded), input, reason: reason);
+              expect(
+                BrotliDecoder(compoundDictionary: dictionary).convert(_encodeInChunks(encoder, input, [777])),
+                input,
+                reason: reason,
+              );
+            }
+          }
+        }
+      }
+    });
+
+    test('empty is the same as none', () {
+      final input = assets['alice.txt']!;
+
+      for (final quality in [2, 5, 10]) {
+        expect(
+          BrotliEncoder(quality: quality, compoundDictionary: Uint8List(0)).convert(input),
+          BrotliEncoder(quality: quality).convert(input),
+          reason: 'quality $quality',
+        );
+      }
+    });
+
+    test('may be a List<int> that is not a Uint8List', () {
+      final input = assets['unicode.txt']!;
+      final dictionary = assets['alice.txt']!.sublist(0, 20000);
+
+      for (final quality in [4, 5, 11]) {
+        expect(
+          BrotliEncoder(quality: quality, compoundDictionary: dictionary.toList()).convert(input),
+          BrotliEncoder(quality: quality, compoundDictionary: dictionary).convert(input),
+          reason: 'quality $quality',
+        );
+      }
+    });
+
+    test('is passed by the codec to its encoder', () {
+      final input = assets['alice.txt']!;
+      final dictionary = Uint8List.sublistView(input, 30000, 100000);
+      final codec = BrotliCodec(quality: 6, compoundDictionary: dictionary);
+
+      expect(codec.encoder.compoundDictionary, same(dictionary));
+      expect(codec.encode(input), BrotliEncoder(quality: 6, compoundDictionary: dictionary).convert(input));
+      expect(codec.decode(codec.encode(input)), input);
+      expect(brotli.encoder.compoundDictionary, isEmpty);
+    });
   });
 
   group('mode', () {

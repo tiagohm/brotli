@@ -133,6 +133,23 @@ int hash64(Uint8List data, int p, int length, int bits) {
   return (top << (32 - shift)) | (productLow >>> shift);
 }
 
+/// The top [bits] bits (at most 32) of `bytes * kHashMul64` modulo 2^64,
+/// where `bytes` are the 5 bytes at [p]: the hash of the prepared
+/// dictionaries of c/enc/compound_dictionary.c, whose 40-bit `hash_mask`
+/// keeps 5 bytes (`kPreparedDictionaryHashMul64Long` is `kHashMul64`).
+int hash40(Uint8List data, int p, int bits) {
+  final low = load32(data, p);
+  final high = data[p + 4];
+
+  if (!_isJsNumber) {
+    return ((low | (high << 32)) * (_hashMul64High << 32 | _hashMul64Low)) >>> (64 - bits);
+  }
+
+  final (productHigh, _) = _mul64(high, low, _hashMul64High, _hashMul64Low);
+
+  return productHigh >>> (32 - bits);
+}
+
 /// The 64-bit product of `(xHigh, xLow)` and `(yHigh, yLow)` modulo 2^64, as
 /// its high and low 32 bits, with exact JavaScript arithmetic.
 (int, int) _mul64(int xHigh, int xLow, int yHigh, int yLow) {

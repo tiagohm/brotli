@@ -25,6 +25,14 @@ const _emitMetadataOperation = 3;
 
 const _fontMode = 2;
 
+const _modeParameter = 0;
+const _qualityParameter = 1;
+const _windowBitsParameter = 2;
+const _sizeHintParameter = 5;
+
+/// `BROTLI_SHARED_DICTIONARY_RAW`.
+const _rawDictionary = 0;
+
 void main(List<String> args) {
   if (args.length != 1) {
     stderr.writeln('Usage: dart run tool/generate_encoder_fixtures.dart path/to/libbrotlienc');
@@ -105,6 +113,55 @@ void main(List<String> args) {
 
     write('unicode.metadata.q$quality.w16.br', c.compressStream(segments, quality, 16));
   }
+
+  // Inputs compressed with a raw dictionary.
+  final assets = <String, Uint8List>{};
+
+  Uint8List asset(String name) => assets[name] ??= File('test/assets/$name.txt').readAsBytesSync();
+
+  Uint8List dictionaryOf((String, int, int?) dictionary) {
+    final (name, start, end) = dictionary;
+    return Uint8List.sublistView(asset(name), start, end);
+  }
+
+  for (final MapEntry(key: name, value: fixture) in dictionaryFixtures.entries) {
+    final input = asset(fixture.input);
+    final dictionary = dictionaryOf(fixture.dictionary);
+
+    for (final (quality, windowBits) in fixture.configs) {
+      write(
+        '$name.q$quality.w$windowBits.br',
+        c.compressStream(
+          [(input, _finishOperation)],
+          quality,
+          windowBits,
+          sizeHint: input.length,
+          dictionary: dictionary,
+          oneShot: true,
+        ),
+      );
+    }
+  }
+
+  final aliceDictionary = dictionaryOf(dictionaryFixtures['alice.dict_alice']!.dictionary);
+
+  for (final quality in dictionaryFlushQualities) {
+    write(
+      'alice.dict_alice.flushed.q$quality.w16.br',
+      c.compressStream(
+        [
+          for (var i = 0; i + 1 < cuts.length; i++)
+            (
+              Uint8List.sublistView(alice, cuts[i], cuts[i + 1]),
+              i + 2 == cuts.length ? _finishOperation : _flushOperation,
+            ),
+        ],
+        quality,
+        16,
+        dictionary: aliceDictionary,
+      ),
+    );
+  }
 }
 
 final class _BrotliEncoderLibrary {
@@ -150,7 +207,22 @@ final class _BrotliEncoderLibrary {
           >('BrotliEncoderCompressStream'),
       _hasMoreOutput = library.lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
         'BrotliEncoderHasMoreOutput',
-      );
+      ),
+      _isFinished = library.lookupFunction<Int32 Function(Pointer<Void>), int Function(Pointer<Void>)>(
+        'BrotliEncoderIsFinished',
+      ),
+      _prepareDictionary = library
+          .lookupFunction<
+            Pointer<Void> Function(Int32, IntPtr, Pointer<Uint8>, Int32, Pointer<Void>, Pointer<Void>, Pointer<Void>),
+            Pointer<Void> Function(int, int, Pointer<Uint8>, int, Pointer<Void>, Pointer<Void>, Pointer<Void>)
+          >('BrotliEncoderPrepareDictionary'),
+      _destroyPreparedDictionary = library.lookupFunction<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
+        'BrotliEncoderDestroyPreparedDictionary',
+      ),
+      _attachPreparedDictionary = library
+          .lookupFunction<Int32 Function(Pointer<Void>, Pointer<Void>), int Function(Pointer<Void>, Pointer<Void>)>(
+            'BrotliEncoderAttachPreparedDictionary',
+          );
 
   final int Function() _version;
   final int Function(int, int, int, int, Pointer<Uint8>, Pointer<IntPtr>, Pointer<Uint8>) _compress;
@@ -168,6 +240,11 @@ final class _BrotliEncoderLibrary {
   )
   _compressStream;
   final int Function(Pointer<Void>) _hasMoreOutput;
+  final int Function(Pointer<Void>) _isFinished;
+  final Pointer<Void> Function(int, int, Pointer<Uint8>, int, Pointer<Void>, Pointer<Void>, Pointer<Void>)
+  _prepareDictionary;
+  final void Function(Pointer<Void>) _destroyPreparedDictionary;
+  final int Function(Pointer<Void>, Pointer<Void>) _attachPreparedDictionary;
 
   String get version {
     final v = _version();
@@ -194,17 +271,55 @@ final class _BrotliEncoderLibrary {
     }
   }
 
-  /// `BrotliEncoderCompressStream`, with each segment and its operation.
-  Uint8List compressStream(List<(Uint8List, int)> segments, int quality, int windowBits) {
+  /// `BrotliEncoderCompressStream`, with each segment and its operation,
+  /// and the [sizeHint] (`BROTLI_PARAM_SIZE_HINT`) if not 0.
+  ///
+  /// A raw [dictionary], if given, is prepared and attached. With [oneShot],
+  /// the output is checked as `BrotliEncoderCompress` would check it (which
+  /// takes no dictionary).
+  Uint8List compressStream(
+    List<(Uint8List, int)> segments,
+    int quality,
+    int windowBits, {
+    int sizeHint = 0,
+    Uint8List? dictionary,
+    bool oneShot = false,
+  }) {
     const capacity = 1 << 16;
     final state = _create(nullptr, nullptr, nullptr);
     final arena = _Arena();
     final output = BytesBuilder();
+    var prepared = nullptr.cast<Void>();
 
     try {
-      // BROTLI_PARAM_QUALITY and BROTLI_PARAM_LGWIN.
-      _setParameter(state, 1, quality);
-      _setParameter(state, 2, windowBits);
+      _setParameter(state, _qualityParameter, quality);
+      _setParameter(state, _windowBitsParameter, windowBits);
+
+      if (oneShot) {
+        // As `BrotliEncoderCompress`.
+        _setParameter(state, _modeParameter, 0);
+      }
+
+      if (sizeHint != 0) {
+        _setParameter(state, _sizeHintParameter, sizeHint);
+      }
+
+      if (dictionary != null) {
+        // The prepared dictionary refers to the data, which must outlive it.
+        prepared = _prepareDictionary(
+          _rawDictionary,
+          dictionary.length,
+          arena.copy(dictionary),
+          11,
+          nullptr,
+          nullptr,
+          nullptr,
+        );
+
+        if (prepared == nullptr || _attachPreparedDictionary(state, prepared) == 0) {
+          throw StateError('Attaching the dictionary failed');
+        }
+      }
 
       final outputBuffer = arena<Uint8>(capacity);
       final availableIn = arena<IntPtr>(1);
@@ -229,12 +344,32 @@ final class _BrotliEncoderLibrary {
         } while (availableIn.value != 0 || _hasMoreOutput(state) != 0);
       }
 
-      return output.takeBytes();
+      final result = output.takeBytes();
+
+      if (oneShot) {
+        final inputLength = segments.fold(0, (length, segment) => length + segment.$1.length);
+
+        // `BrotliEncoderCompress` would store the input instead, or have
+        // handled an empty one: not worth a fixture.
+        if (_isFinished(state) == 0 || inputLength == 0 || result.length > _maxCompressedSize(inputLength)) {
+          throw StateError('Not the output of BrotliEncoderCompress');
+        }
+      }
+
+      return result;
     } finally {
-      arena.free();
       _destroy(state);
+
+      if (prepared != nullptr) {
+        _destroyPreparedDictionary(prepared);
+      }
+
+      arena.free();
     }
   }
+
+  /// `BrotliEncoderMaxCompressedSize`.
+  static int _maxCompressedSize(int inputSize) => inputSize + 2 + 4 * (inputSize >> 14) + 3 + 1;
 }
 
 /// Memory from the C allocator, freed at once.

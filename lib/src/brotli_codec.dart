@@ -34,8 +34,9 @@ Uint8List brotliEncode(List<int> data) => brotli.encode(data);
 final class BrotliCodec extends Codec<List<int>, List<int>> {
   /// Creates a Brotli codec.
   ///
-  /// If [compoundDictionary] is not empty, it's used as a custom (shared)
-  /// dictionary, which must be the same one used during compression.
+  /// If [compoundDictionary] is not empty, it's the raw dictionary of the
+  /// [encoder] and of the [decoder]: data compressed with it must be
+  /// decompressed with it.
   ///
   /// Set [largeWindow] to accept streams that use a large window, and
   /// [maxDecodedLength] to limit the size of the decompressed data.
@@ -67,7 +68,10 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
   /// See [BrotliEncoder.mode].
   final BrotliEncoderMode mode;
 
-  /// The custom dictionary used for decoding, or an empty list if none.
+  /// The raw dictionary of the [encoder] and of the [decoder], or an empty
+  /// list if none.
+  ///
+  /// See [BrotliEncoder.compoundDictionary].
   final List<int> compoundDictionary;
 
   /// Whether streams using the "Large Window Brotli" extension are accepted.
@@ -92,7 +96,8 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
   );
 
   @override
-  BrotliEncoder get encoder => BrotliEncoder(quality: quality, windowBits: windowBits, mode: mode);
+  BrotliEncoder get encoder =>
+      BrotliEncoder(quality: quality, windowBits: windowBits, mode: mode, compoundDictionary: compoundDictionary);
 
   /// Compresses [input] into a complete Brotli stream.
   ///
@@ -157,7 +162,10 @@ final class BrotliDecoder extends Converter<List<int>, List<int>> {
     this.onMetadata,
   });
 
-  /// The custom dictionary used for decoding, or an empty list if none.
+  /// The raw dictionary the data was compressed with, or an empty list if
+  /// none.
+  ///
+  /// See [BrotliEncoder.compoundDictionary].
   final List<int> compoundDictionary;
 
   /// Whether streams using the Large Window Brotli extension are accepted.

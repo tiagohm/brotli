@@ -16,6 +16,14 @@
   chunked conversion makes the same choices as `convert`. `BrotliCodec` takes the
   `mode` too. `BrotliEncoder.maxCompressedLength` gives the largest output of
   `convert` for an input length (`BrotliEncoderMaxCompressedSize`).
+- Compound dictionaries for the encoder: `BrotliEncoder` takes a
+  `compoundDictionary`, a raw dictionary that copies can reach beyond the
+  window, so data that resembles it compresses much better, as for the `dcb`
+  content encoding of Compression Dictionary Transport (RFC 9842). The output is
+  the one of the reference encoder with the dictionary attached
+  (`BrotliEncoderPrepareDictionary` with `BROTLI_SHARED_DICTIONARY_RAW`, or
+  `brotli -D`). The `compoundDictionary` of `BrotliCodec` now goes to its
+  encoder too.
 - New `maxDecodedLength` option in `BrotliCodec` and `BrotliDecoder`, to decode
   untrusted data safely: a stream that decompresses to more bytes is rejected
   with a `BrotliLimitException` (a `BrotliException`), before the data past
