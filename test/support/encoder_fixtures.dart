@@ -76,11 +76,18 @@ List<int> metadataContent(int index, int length) => [for (var i = 0; i < length;
 /// H5, and H68 and H6 from 1 MB), and 10 and 11 in the shortest path search.
 /// A part of the input as the dictionary gives copies longer than a block of
 /// input, continued by the next one; a dictionary of more than 2 MiB has a
-/// larger hash table.
+/// larger hash table. With `font`, the input is compressed in
+/// `BROTLI_MODE_FONT`, whose distance parameters (from quality 4) reach twice
+/// as far.
+///
+/// Not covered: a dictionary larger than the largest distance (about 64 MiB,
+/// window included), whose start can't be copied from. Its hash table alone
+/// would take hundreds of MB.
 const dictionaryFixtures = {
   'alice.dict_alice': (
     input: 'alice',
     dictionary: ('alice', 30000, 100000),
+    font: false,
     configs: [
       (0, 22), (1, 22), (2, 22), (3, 22), (4, 22), (5, 22), (6, 22), (7, 22), (8, 22), (9, 22), (10, 22), (11, 22), //
       (2, 10), (4, 16), (5, 10), (5, 16), (7, 16), (9, 16), (9, 18), (10, 16), (11, 16), (11, 10), //
@@ -89,17 +96,26 @@ const dictionaryFixtures = {
   'unicode.dict_alice': (
     input: 'unicode',
     dictionary: ('alice', 0, 20000),
+    font: false,
     configs: [(1, 16), (3, 16), (5, 22), (6, 16), (8, 22), (9, 22), (10, 22), (11, 16)],
   ),
   'alice.dict_bible': (
     input: 'alice',
     dictionary: ('bible', 0, null),
+    font: false,
     configs: [(4, 22), (5, 22), (9, 16), (10, 22), (11, 22)],
   ),
   'world192.dict_world192': (
     input: 'world192',
     dictionary: ('world192', 1000000, 1100000),
+    font: false,
     configs: [(4, 22), (5, 22), (8, 20)],
+  ),
+  'alice.font.dict_alice': (
+    input: 'alice',
+    dictionary: ('alice', 30000, 100000),
+    font: true,
+    configs: [(4, 22), (5, 22), (9, 16), (10, 22), (11, 22)],
   ),
 };
 

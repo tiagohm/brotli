@@ -6,11 +6,12 @@
 //
 // The reference encoder accepts up to 15 of them, attached with
 // `BrotliEncoderPrepareDictionary(BROTLI_SHARED_DICTIONARY_RAW, ...)` and
-// `BrotliEncoderAttachPreparedDictionary`; here, as in the decoder, there is
-// one. A copy from the dictionary has a distance from `dictionary_start + 1`
-// (its last byte) to `dictionary_start + size` (its first one), where
-// `dictionary_start` is the largest distance in the window at that point;
-// static dictionary references start after it, shifted by its size (the `gap`).
+// `BrotliEncoderAttachPreparedDictionary`; here there is one, as the public
+// API of the decoder takes (its state can hold 15). A copy from the
+// dictionary has a distance from `dictionary_start + 1` (its last byte) to
+// `dictionary_start + size` (its first one), where `dictionary_start` is the
+// largest distance in the window at that point; static dictionary references
+// start after it, shifted by its size (the `gap`).
 //
 // ignore_for_file: public_member_api_docs
 

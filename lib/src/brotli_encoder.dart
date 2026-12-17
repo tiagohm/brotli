@@ -147,14 +147,19 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// with the `dcb` content encoding (which puts a header of its own before
   /// the stream).
   ///
-  /// The output is the one of the reference encoder with the dictionary
-  /// prepared as `BROTLI_SHARED_DICTIONARY_RAW` and attached
-  /// (`BrotliEncoderAttachPreparedDictionary`). As there, copies come from the
-  /// dictionary from level 5. Levels 0 and 1 don't use it: their output
-  /// doesn't change. At levels 2 to 4, it only shifts the distances of the
-  /// words of the built-in dictionary of Brotli, so their output can still
-  /// need it to be decompressed. Copies reach at most 64 MiB back, through
-  /// the window, then the dictionary: the start of a larger one isn't used.
+  /// The data is compressed as the reference encoder compresses a stream with
+  /// the dictionary prepared as `BROTLI_SHARED_DICTIONARY_RAW` and attached
+  /// (`BrotliEncoderAttachPreparedDictionary`), as `brotli -D` does. Only
+  /// [convert] differs, for empty input and for data that doesn't compress,
+  /// which it stores as `BrotliEncoderCompress` (without a dictionary) does.
+  ///
+  /// As in the reference encoder, copies come from the dictionary from level
+  /// 5. Levels 0 and 1, including the default level, don't use it: their
+  /// output doesn't change. At levels 2 to 4, it only shifts the distances of
+  /// the words of the built-in dictionary of Brotli, so their output can still
+  /// need it to be decompressed. Copies reach about 64 MiB back (128 MiB in
+  /// [BrotliEncoderMode.font]), through the window, then the dictionary: the
+  /// start of a larger one isn't used.
   ///
   /// From level 5, each conversion first indexes the dictionary, in time and
   /// memory proportional to its size. A [Uint8List] isn't copied: it must not
@@ -182,11 +187,12 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
     );
   }
 
-  /// [compoundDictionary] as a [Uint8List], or `null` if empty.
+  /// [compoundDictionary] as a [Uint8List], or `null` if empty or unused, at
+  /// levels 0 and 1.
   Uint8List? get _compoundDictionaryBytes {
     final dictionary = compoundDictionary;
 
-    if (dictionary.isEmpty) {
+    if (dictionary.isEmpty || quality < 2) {
       return null;
     }
 

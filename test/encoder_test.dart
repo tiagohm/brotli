@@ -51,7 +51,8 @@ void main() {
   late Map<String, Uint8List> assets;
 
   setUpAll(() async {
-    assets = await loadAssets([
+    // A set: some assets are both inputs and dictionaries.
+    assets = await loadAssets({
       for (final MapEntry(key: name, value: configs) in _fixtures.entries) ...[
         '$name.txt',
         for (final (q, w) in configs) 'encoded/$name.q$q.w$w.br',
@@ -67,7 +68,7 @@ void main() {
         for (final (q, w) in fixture.configs) 'encoded/$name.q$q.w$w.br',
       ],
       for (final q in dictionaryFlushQualities) 'encoded/alice.dict_alice.flushed.q$q.w16.br',
-    ]);
+    });
   });
 
   Uint8List dictionaryOf((String, int, int?) dictionary) {
@@ -81,7 +82,13 @@ void main() {
         test('gives the output of the reference encoder ($name, quality $quality, window $windowBits)', () {
           final input = assets['${fixture.input}.txt']!;
           final dictionary = dictionaryOf(fixture.dictionary);
-          final encoder = BrotliEncoder(quality: quality, windowBits: windowBits, compoundDictionary: dictionary);
+          final mode = fixture.font ? BrotliEncoderMode.font : BrotliEncoderMode.generic;
+          final encoder = BrotliEncoder(
+            quality: quality,
+            windowBits: windowBits,
+            mode: mode,
+            compoundDictionary: dictionary,
+          );
           final encoded = encoder.convert(input);
 
           expect(encoded, assets['encoded/$name.q$quality.w$windowBits.br']);
@@ -92,6 +99,7 @@ void main() {
             final hinted = BrotliEncoder(
               quality: quality,
               windowBits: windowBits,
+              mode: mode,
               sizeHint: input.length,
               compoundDictionary: dictionary,
             );

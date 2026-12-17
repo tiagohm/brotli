@@ -135,6 +135,7 @@ void main(List<String> args) {
           [(input, _finishOperation)],
           quality,
           windowBits,
+          mode: fixture.font ? _fontMode : 0,
           sizeHint: input.length,
           dictionary: dictionary,
           oneShot: true,
@@ -271,8 +272,9 @@ final class _BrotliEncoderLibrary {
     }
   }
 
-  /// `BrotliEncoderCompressStream`, with each segment and its operation,
-  /// and the [sizeHint] (`BROTLI_PARAM_SIZE_HINT`) if not 0.
+  /// `BrotliEncoderCompressStream`, with each segment and its operation, in
+  /// [mode] (`BROTLI_PARAM_MODE`), and with the [sizeHint]
+  /// (`BROTLI_PARAM_SIZE_HINT`) if not 0.
   ///
   /// A raw [dictionary], if given, is prepared and attached. With [oneShot],
   /// the output is checked as `BrotliEncoderCompress` would check it (which
@@ -281,6 +283,7 @@ final class _BrotliEncoderLibrary {
     List<(Uint8List, int)> segments,
     int quality,
     int windowBits, {
+    int mode = 0,
     int sizeHint = 0,
     Uint8List? dictionary,
     bool oneShot = false,
@@ -295,9 +298,9 @@ final class _BrotliEncoderLibrary {
       _setParameter(state, _qualityParameter, quality);
       _setParameter(state, _windowBitsParameter, windowBits);
 
-      if (oneShot) {
-        // As `BrotliEncoderCompress`.
-        _setParameter(state, _modeParameter, 0);
+      if (oneShot || mode != 0) {
+        // As `BrotliEncoderCompress`, which sets the mode.
+        _setParameter(state, _modeParameter, mode);
       }
 
       if (sizeHint != 0) {

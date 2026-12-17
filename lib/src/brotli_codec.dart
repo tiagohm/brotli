@@ -36,7 +36,8 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
   ///
   /// If [compoundDictionary] is not empty, it's the raw dictionary of the
   /// [encoder] and of the [decoder]: data compressed with it must be
-  /// decompressed with it.
+  /// decompressed with it. The encoder only copies from it from [quality] 5:
+  /// the default level, 1, doesn't use it.
   ///
   /// Set [largeWindow] to accept streams that use a large window, and
   /// [maxDecodedLength] to limit the size of the decompressed data.
@@ -71,7 +72,8 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
   /// The raw dictionary of the [encoder] and of the [decoder], or an empty
   /// list if none.
   ///
-  /// See [BrotliEncoder.compoundDictionary].
+  /// The encoder only copies from it from [quality] 5. See
+  /// [BrotliEncoder.compoundDictionary].
   final List<int> compoundDictionary;
 
   /// Whether streams using the "Large Window Brotli" extension are accepted.

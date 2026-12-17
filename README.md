@@ -220,11 +220,13 @@ final encoder = BrotliEncoder(quality: 9, compoundDictionary: dictionary);
 final decoder = BrotliDecoder(compoundDictionary: dictionary);
 ```
 
-The output is the same as the one of the reference encoder with that raw
-dictionary (`brotli -D dictionary`). As there, levels 0 and 1 don't use it, and
-copies come from it from level 5; at levels 2 to 4, it only shifts the
-distances of the built-in dictionary of Brotli. From level 5, each conversion
-first indexes the dictionary, in time proportional to its size.
+Choose a level from 5: as in the reference encoder, copies come from the
+dictionary from level 5, levels 0 and 1 (the default is 1) don't use it, and at
+levels 2 to 4 it only shifts the distances of the built-in dictionary of Brotli.
+The output is the same as the one of `brotli -D dictionary` with the same
+parameters, except that `convert` stores empty input and data that doesn't
+compress as `BrotliEncoderCompress` does. From level 5, each conversion first
+indexes the dictionary, in time proportional to its size.
 
 [Compression Dictionary Transport](https://www.rfc-editor.org/rfc/rfc9842)
 compresses HTTP responses this way, with a previous response as the dictionary.
