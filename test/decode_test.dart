@@ -141,6 +141,23 @@ void main() {
         expect(() => codec.decode(data), throwsA(isA<BrotliException>()));
       });
     });
+
+    // From the reference encoder, at quality 11: a copy from the dictionary
+    // with the last distance (distance code 0), which leaves the last
+    // distances as they are, then copies whose distance codes refer to them.
+    // The reference Java decoder updates them after the first copy too, so
+    // it decodes other distances.
+    test('copies with the last distance leave the last distances as they are', () {
+      const input = [
+        0xa1, 0xa8, 0x00, 0xc0, 0x2f, 0xd5, 0xe2, 0x92, //
+        0x17, 0x08, 0xc2, 0x48, 0x3d, 0xb0, 0xc3, 0x2a, //
+      ];
+      final codec = BrotliCodec(
+        compoundDictionary: ascii.encode('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'),
+      );
+
+      expect(codec.decodeToString(input), '-JKLMNO.-RSTUVWXYZTUVW');
+    });
   });
 
   // A large window header is 0x11 (whose bit 7 is reserved), followed by the

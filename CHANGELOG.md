@@ -54,6 +54,12 @@
   meta-blocks have: when the length ended at a byte boundary, it took the first
   bit of the metadata, and the stream was rejected with "Corrupted padding
   bits", or its metadata misread.
+- Streams with a compound dictionary are decoded correctly when they copy from
+  it with the last distance (distance code 0), as the reference C encoder does.
+  Like the reference Java decoder, the decoder added the distance to the last
+  distances again, which copies with distance code 0 don't do, so the next
+  copies that referred to them could take other distances: the stream was
+  decoded to other bytes, or rejected.
 
 ## 1.0.0
 
