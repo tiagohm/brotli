@@ -18,6 +18,7 @@ import 'fast_log.dart';
 import 'hasher.dart';
 import 'metablock.dart';
 import 'ring_buffer.dart';
+import 'zopfli.dart';
 
 /// Below it, there is no block splitting (`MIN_QUALITY_FOR_BLOCK_SPLIT`).
 const _minQualityForBlockSplit = 4;
@@ -28,8 +29,13 @@ const _maxNumDelayedSymbols = 0x2FFF;
 
 const _maxInputBlockBits = 24;
 
-/// The literal context mode of qualities below 10 (`CONTEXT_UTF8`).
+/// The literal context modes (`CONTEXT_UTF8` and `CONTEXT_SIGNED`).
 const _contextUtf8 = 2;
+const _contextSigned = 3;
+
+/// From it, the block splitting with Huffman codes per block type and context
+/// is the full one (`MIN_QUALITY_FOR_HQ_BLOCK_SPLITTING`).
+const _minQualityForHqBlockSplitting = 10;
 
 const _two30 = 0x40000000;
 
@@ -80,10 +86,10 @@ int _wrapPosition(int position) {
   return position % _two30 + ((gb - 1) % 2 + 1) * _two30;
 }
 
-/// Compresses a stream at a quality from 2 to 9.
+/// Compresses a stream at a quality from 2 to 11.
 final class GeneralEncoder implements StreamEncoder {
   GeneralEncoder({required this.quality, required this.windowBits, this.sizeHint = 0})
-    : assert(quality >= 2 && quality <= 9),
+    : assert(quality >= 2 && quality <= 11),
       lgblock = _computeLgBlock(quality, windowBits),
       dist = DistanceParams(0, 0) {
     final rbBits = 1 + (windowBits > lgblock ? windowBits : lgblock);
@@ -291,7 +297,9 @@ final class GeneralEncoder implements StreamEncoder {
   /// `ChooseHasher`, as built with `BROTLI_MAX_SIMD_QUALITY` = 6 (GCC and
   /// Clang on 64-bit platforms), whose hashers with tags serve qualities 5 and 6.
   Hasher _chooseHasher() {
-    if (quality < 4) {
+    if (quality > 9) {
+      return BinaryTreeHasher(windowBits);
+    } else if (quality < 4) {
       return quality == 2 ? QuicklyHasher.h2() : QuicklyHasher.h3();
     } else if (quality == 4) {
       return sizeHint >= (1 << 20) ? QuicklyHasher.h54() : QuicklyHasher.h4();
@@ -549,19 +557,48 @@ final class GeneralEncoder implements StreamEncoder {
       (bytes, wrappedLastProcessedPos) = _extendLastCommand(bytes, wrappedLastProcessedPos);
     }
 
-    createBackwardReferences(
-      bytes,
-      wrappedLastProcessedPos,
-      data,
-      mask,
-      quality,
-      windowBits,
-      dist,
-      hasher,
-      _distanceCache,
-      commands,
-      references,
-    );
+    if (quality == 10) {
+      createZopfliBackwardReferences(
+        bytes,
+        wrappedLastProcessedPos,
+        data,
+        mask,
+        quality,
+        windowBits,
+        dist,
+        hasher as BinaryTreeHasher,
+        _distanceCache,
+        commands,
+        references,
+      );
+    } else if (quality == 11) {
+      createHqZopfliBackwardReferences(
+        bytes,
+        wrappedLastProcessedPos,
+        data,
+        mask,
+        windowBits,
+        dist,
+        hasher as BinaryTreeHasher,
+        _distanceCache,
+        commands,
+        references,
+      );
+    } else {
+      createBackwardReferences(
+        bytes,
+        wrappedLastProcessedPos,
+        data,
+        mask,
+        quality,
+        windowBits,
+        dist,
+        hasher,
+        _distanceCache,
+        commands,
+        references,
+      );
+    }
 
     final maxLength = _maxMetablockSize;
     final maxLiterals = maxLength ~/ 8;
@@ -684,6 +721,42 @@ final class GeneralEncoder implements StreamEncoder {
         dist,
         _commands,
         references.numCommands,
+        writer,
+      );
+    } else if (quality >= _minQualityForHqBlockSplitting) {
+      // `ChooseContextMode`: signed for data that is mostly not UTF-8.
+      final literalContextMode = isMostlyUtf8(data, wrappedLastFlushPos, mask, bytes, minUtf8Ratio)
+          ? _contextUtf8
+          : _contextSigned;
+      final (mb, blockDist) = buildMetaBlock(
+        data,
+        wrappedLastFlushPos,
+        mask,
+        quality,
+        dist,
+        _prevByte,
+        _prevByte2,
+        _commands,
+        references.numCommands,
+        literalContextMode,
+        contextLookup,
+      );
+
+      optimizeHistograms(blockDist.alphabetSizeLimit, mb);
+      storeMetaBlock(
+        data,
+        wrappedLastFlushPos,
+        bytes,
+        mask,
+        _prevByte,
+        _prevByte2,
+        isLast,
+        blockDist,
+        literalContextMode,
+        contextLookup,
+        _commands,
+        references.numCommands,
+        mb,
         writer,
       );
     } else {

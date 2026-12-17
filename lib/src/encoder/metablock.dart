@@ -6,6 +6,7 @@
 import 'dart:typed_data';
 
 import 'bit_stream.dart';
+import 'block_splitter.dart';
 import 'command.dart';
 import 'entropy_encode.dart';
 import 'fast_log.dart';
@@ -20,6 +21,7 @@ extension HistogramMerge on Histogram {
   void copyFrom(Histogram other) {
     data.setAll(0, other.data);
     totalCount = other.totalCount;
+    bitCost = other.bitCost;
   }
 
   /// `HistogramAddHistogram`.
@@ -39,7 +41,7 @@ final class BlockSplit {
   Uint8List types = Uint8List(0);
   Uint32List lengths = Uint32List(0);
 
-  void _reserve(int size) {
+  void reserve(int size) {
     if (types.length < size) {
       types = Uint8List(size)..setAll(0, types);
       lengths = Uint32List(size)..setAll(0, lengths);
@@ -81,7 +83,7 @@ final class _BlockSplitter {
     final maxNumTypes = maxNumBlocks < maxNumberOfBlockTypes + 1 ? maxNumBlocks : maxNumberOfBlockTypes + 1;
 
     _split
-      .._reserve(maxNumBlocks)
+      ..reserve(maxNumBlocks)
       ..numBlocks = maxNumBlocks;
     _histograms = List.generate(maxNumTypes, (_) => Histogram(_histogramSize));
     _histogramsSize = maxNumTypes;
@@ -241,7 +243,7 @@ final class _ContextBlockSplitter {
     final maxNumTypes = maxNumBlocks < _maxBlockTypes + 1 ? maxNumBlocks : _maxBlockTypes + 1;
 
     _split
-      .._reserve(maxNumBlocks)
+      ..reserve(maxNumBlocks)
       ..numBlocks = maxNumBlocks;
     _histogramsSize = maxNumTypes * _numContexts;
     _histograms = List.generate(_histogramsSize, (_) => Histogram(numLiteralSymbols));
@@ -551,4 +553,219 @@ void optimizeHistograms(int numDistanceCodes, MetaBlockSplit mb) {
   for (final histogram in mb.distanceHistograms) {
     optimizeHuffmanCountsForRle(numDistanceCodes, histogram.data, goodForRle);
   }
+}
+
+/// `ComputeDistanceCost`: the cost of the distances of [commands] with
+/// [newParams], or null if one of them is too far for them.
+double? _computeDistanceCost(
+  Commands commands,
+  int numCommands,
+  DistanceParams origParams,
+  DistanceParams newParams,
+  Histogram tmp,
+) {
+  final equalParams =
+      origParams.postfixBits == newParams.postfixBits && origParams.numDirectCodes == newParams.numDirectCodes;
+  var extraBits = 0.0;
+
+  tmp.clear();
+
+  for (var i = 0; i < numCommands; i++) {
+    if (commands.copyLength(i) != 0 && commands.cmdPrefix[i] >= 128) {
+      int distPrefix;
+
+      if (equalParams) {
+        distPrefix = commands.distPrefix[i];
+      } else {
+        final distance = commands.restoreDistanceCode(i, origParams);
+
+        if (distance > newParams.maxDistance) {
+          return null;
+        }
+
+        (distPrefix, _) = prefixEncodeCopyDistance(distance, newParams.numDirectCodes, newParams.postfixBits);
+      }
+
+      tmp.add(distPrefix & 0x3FF);
+      extraBits += distPrefix >> 10;
+    }
+  }
+
+  return populationCost(tmp) + extraBits;
+}
+
+/// `BlockSplitIterator`.
+final class _BlockSplitIterator {
+  _BlockSplitIterator(this._split) : _length = _split.numBlocks == 0 ? 0 : _split.lengths[0];
+
+  final BlockSplit _split;
+  var _idx = 0;
+  int type = 0;
+  int _length;
+
+  void next() {
+    if (_length == 0) {
+      _idx++;
+      type = _split.types[_idx];
+      _length = _split.lengths[_idx];
+    }
+
+    _length--;
+  }
+}
+
+/// `BrotliBuildMetaBlock` (qualities 10 and 11): chooses the distance
+/// parameters, splits the literals, commands and distances into blocks, and
+/// clusters their histograms by context. Returns the split and the distance
+/// parameters, for which the distances of [commands] are recomputed.
+(MetaBlockSplit, DistanceParams) buildMetaBlock(
+  Uint8List ringBuffer,
+  int pos,
+  int mask,
+  int quality,
+  DistanceParams origParams,
+  int prevByte,
+  int prevByte2,
+  Commands commands,
+  int numCommands,
+  int literalContextMode,
+  List<int> contextLookup,
+) {
+  // Histogram ids must fit in a byte.
+  const maxNumberOfHistograms = 256;
+  const maxNpostfix = 3;
+  final mb = MetaBlockSplit();
+  final tmp = Histogram(numHistogramDistanceSymbols);
+  var params = origParams;
+  var bestDistCost = 1e99;
+  var checkOrig = true;
+  var ndirectMsb = 0;
+
+  for (var npostfix = 0; npostfix <= maxNpostfix; npostfix++) {
+    for (; ndirectMsb < 16; ndirectMsb++) {
+      final ndirect = ndirectMsb << npostfix;
+      final newParams = DistanceParams(npostfix, ndirect);
+
+      if (npostfix == origParams.postfixBits && ndirect == origParams.numDirectCodes) {
+        checkOrig = false;
+      }
+
+      final distCost = _computeDistanceCost(commands, numCommands, origParams, newParams, tmp);
+
+      if (distCost == null || distCost > bestDistCost) {
+        break;
+      }
+
+      bestDistCost = distCost;
+      params = newParams;
+    }
+
+    if (ndirectMsb > 0) {
+      ndirectMsb--;
+    }
+
+    ndirectMsb ~/= 2;
+  }
+
+  if (checkOrig) {
+    final distCost = _computeDistanceCost(commands, numCommands, origParams, origParams, tmp)!;
+
+    if (distCost < bestDistCost) {
+      params = origParams;
+    }
+  }
+
+  // `RecomputeDistancePrefixes`.
+  if (origParams.postfixBits != params.postfixBits || origParams.numDirectCodes != params.numDirectCodes) {
+    for (var i = 0; i < numCommands; i++) {
+      if (commands.copyLength(i) != 0 && commands.cmdPrefix[i] >= 128) {
+        final (prefix, extra) = prefixEncodeCopyDistance(
+          commands.restoreDistanceCode(i, origParams),
+          params.numDirectCodes,
+          params.postfixBits,
+        );
+
+        commands.distPrefix[i] = prefix;
+        commands.distExtra[i] = extra;
+      }
+    }
+  }
+
+  splitBlock(commands, numCommands, ringBuffer, pos, mask, quality, mb.literalSplit, mb.commandSplit, mb.distanceSplit);
+
+  // `BrotliBuildHistogramsWithContext`.
+  final literalHistograms = List.generate(
+    mb.literalSplit.numTypes << literalContextBits,
+    (_) => Histogram(numLiteralSymbols),
+  );
+  final distanceHistograms = List.generate(
+    mb.distanceSplit.numTypes << distanceContextBits,
+    (_) => Histogram(numHistogramDistanceSymbols),
+  );
+  final commandHistograms = List.generate(mb.commandSplit.numTypes, (_) => Histogram(numCommandSymbols));
+  final literalIt = _BlockSplitIterator(mb.literalSplit);
+  final commandIt = _BlockSplitIterator(mb.commandSplit);
+  final distanceIt = _BlockSplitIterator(mb.distanceSplit);
+  final lookupOffset = literalContextMode << 9;
+
+  for (var i = 0; i < numCommands; i++) {
+    commandIt.next();
+    commandHistograms[commandIt.type].add(commands.cmdPrefix[i]);
+
+    for (var j = commands.insertLen[i]; j != 0; j--) {
+      literalIt.next();
+
+      final context =
+          (literalIt.type << literalContextBits) +
+          (contextLookup[lookupOffset + prevByte] | contextLookup[lookupOffset + 256 + prevByte2]);
+      final literal = ringBuffer[pos & mask];
+
+      literalHistograms[context].add(literal);
+      prevByte2 = prevByte;
+      prevByte = literal;
+      pos++;
+    }
+
+    final copyLength = commands.copyLength(i);
+
+    pos += copyLength;
+
+    if (copyLength != 0) {
+      prevByte2 = ringBuffer[(pos - 2) & mask];
+      prevByte = ringBuffer[(pos - 1) & mask];
+
+      if (commands.cmdPrefix[i] >= 128) {
+        distanceIt.next();
+        distanceHistograms[(distanceIt.type << distanceContextBits) + commands.distanceContext(i)].add(
+          commands.distPrefix[i] & 0x3FF,
+        );
+      }
+    }
+  }
+
+  mb
+    ..commandHistograms = commandHistograms
+    ..literalContextMap = Uint32List(mb.literalSplit.numTypes << literalContextBits)
+    ..distanceContextMap = Uint32List(mb.distanceSplit.numTypes << distanceContextBits);
+
+  final literalOut = List.generate(literalHistograms.length, (_) => Histogram(numLiteralSymbols));
+  final numLiteralHistograms = clusterHistograms(
+    literalHistograms,
+    maxNumberOfHistograms,
+    literalOut,
+    mb.literalContextMap,
+  );
+  final distanceOut = List.generate(distanceHistograms.length, (_) => Histogram(numHistogramDistanceSymbols));
+  final numDistanceHistograms = clusterHistograms(
+    distanceHistograms,
+    maxNumberOfHistograms,
+    distanceOut,
+    mb.distanceContextMap,
+  );
+
+  mb
+    ..literalHistograms = literalOut.sublist(0, numLiteralHistograms)
+    ..distanceHistograms = distanceOut.sublist(0, numDistanceHistograms);
+
+  return (mb, params);
 }

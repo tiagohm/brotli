@@ -16,10 +16,10 @@ import 'encoder/encode.dart';
 ///     .pipe(File('data.txt.br').openWrite());
 /// ```
 ///
-/// The [quality] levels from 0 to 9 are supported for now. The output is the
+/// All the [quality] levels, from 0 to 11, are supported. The output is the
 /// same as the one of the reference C encoder, `libbrotlienc` 1.2.0, with the
-/// same parameters, as built by GCC or Clang for 64-bit platforms. From level
-/// 5, builds with MSVC or for 32-bit platforms choose other hashers, so their
+/// same parameters, as built by GCC or Clang for 64-bit platforms. At levels 5
+/// to 9, builds with MSVC or for 32-bit platforms choose other hashers, so their
 /// output differs, while being as valid.
 final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// Creates a Brotli encoder.
@@ -30,8 +30,8 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// The lowest [quality] level.
   static const minQuality = 0;
 
-  /// The highest [quality] level supported.
-  static const maxQuality = 9;
+  /// The highest [quality] level.
+  static const maxQuality = 11;
 
   /// The default [quality] level.
   static const defaultQuality = 1;
@@ -47,12 +47,14 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
 
   /// The compression level: higher levels compress better, but more slowly.
   ///
-  /// Brotli defines levels from 0 to 11, but only 0 to 9 are supported for
-  /// now. Levels 0 and 1 compress each block on its own, in one or two passes.
+  /// Brotli defines levels from 0 to 11. Levels 0 and 1 compress each block on
+  /// its own, in one or two passes.
   /// From level 2, references reach back across the whole window, and each
   /// level searches further for them; from level 4, the data is split into
   /// blocks with codes of their own, and from level 5 literals are coded by
-  /// context.
+  /// context. Levels 10 and 11 search for the cheapest sequence of copies and
+  /// literals, and split and cluster the blocks thoroughly: they compress best,
+  /// but five to ten times more slowly than level 9.
   final int quality;
 
   /// The base-2 logarithm of the window size, from [minWindowBits] to
@@ -68,9 +70,7 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
 
   /// Compresses [input] into a complete Brotli stream.
   ///
-  /// Throws an [UnsupportedError] if [quality] is a Brotli level that is not
-  /// supported yet, and a [RangeError] if [quality] or [windowBits] is out of
-  /// range.
+  /// Throws a [RangeError] if [quality] or [windowBits] is out of range.
   @override
   Uint8List convert(List<int> input) {
     _checkParameters();
@@ -91,7 +91,7 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// [BrotliEncoderSink.flush] to compress what was added and make it
   /// decodable right away, as for messages sent over a connection.
   ///
-  /// Throws as [convert] for unsupported parameters.
+  /// Throws as [convert] for invalid parameters.
   @override
   BrotliEncoderSink startChunkedConversion(Sink<List<int>> sink) {
     _checkParameters();
@@ -99,14 +99,7 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
   }
 
   void _checkParameters() {
-    RangeError.checkValueInInterval(quality, 0, 11, 'quality');
-
-    if (quality > maxQuality) {
-      throw UnsupportedError(
-        'Brotli quality $quality is not supported yet: only levels '
-        '$minQuality to $maxQuality are',
-      );
-    }
+    RangeError.checkValueInInterval(quality, minQuality, maxQuality, 'quality');
 
     RangeError.checkValueInInterval(windowBits, minWindowBits, maxWindowBits, 'windowBits');
   }

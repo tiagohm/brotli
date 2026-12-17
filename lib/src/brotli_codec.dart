@@ -30,7 +30,7 @@ Uint8List brotliEncode(List<int> data) => brotli.encode(data);
 /// [Brotli](https://www.rfc-editor.org/rfc/rfc7932) data.
 ///
 /// Decoding errors are reported as a [BrotliException]. See [BrotliEncoder]
-/// for the encoding levels supported.
+/// for the encoding levels.
 final class BrotliCodec extends Codec<List<int>, List<int>> {
   /// Creates a Brotli codec.
   ///

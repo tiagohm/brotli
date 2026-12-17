@@ -12,7 +12,7 @@ compressed data.
 - **Standard `dart:convert` API**: a `Codec` and a `Converter` that plug into
   streams and other codecs.
 - **Streaming**: decodes the input as it arrives, with little memory.
-- **Encoding**: compresses at levels 0 to 9, with the same output as the
+- **Encoding**: compresses at every level, 0 to 11, with the same output as the
   reference C encoder.
 - **Compound dictionaries**: decodes data compressed with a custom dictionary.
 - **Large windows**: optionally decodes streams created with
@@ -20,10 +20,6 @@ compressed data.
 - **Well tested**: checked against the test vectors and the synthetic test
   suite of [google/brotli](https://github.com/google/brotli), on the VM and
   in browsers.
-
-> [!NOTE]
-> Compression levels 10 and 11, the densest and slowest, are not supported yet.
-> They are planned.
 
 ## Installation
 
@@ -99,7 +95,7 @@ import 'package:brotli/brotli.dart';
 
 final compressed = brotli.encode(utf8.encode(text)); // A Uint8List.
 
-// Choose the level (0 to 9, 1 by default) and the window size (10 to 24 bits,
+// Choose the level (0 to 11, 1 by default) and the window size (10 to 24 bits,
 // 22 by default):
 const encoder = BrotliEncoder(quality: 5, windowBits: 18);
 final smaller = encoder.convert(bytes);
@@ -128,8 +124,9 @@ sink
 
 The output is the same, byte for byte, as the one of the reference C encoder
 (`libbrotlienc` 1.2.0, as built by GCC or Clang for 64-bit platforms, as in
-most Linux distributions and Homebrew) with the same parameters. Higher levels compress better, but more slowly. On `bible.txt` (4.2
-MiB of English text), with the Dart VM in AOT mode on one machine:
+most Linux distributions and Homebrew) with the same parameters. Higher levels
+compress better, but more slowly. On `bible.txt` (4.2 MiB of English text),
+with the Dart VM in AOT mode on one machine:
 
 | Level | Size  | Speed     |
 | ----: | ----: | --------: |
@@ -143,9 +140,11 @@ MiB of English text), with the Dart VM in AOT mode on one machine:
 |     7 | 27.1% | 4.0 MiB/s |
 |     8 | 26.7% | 3.0 MiB/s |
 |     9 | 26.4% | 2.0 MiB/s |
+|    10 | 24.6% | 0.4 MiB/s |
+|    11 | 24.0% | 0.2 MiB/s |
 
 For comparison, `gzip -1`, `-6` and `-9` give 38.9%, 31.8% and 31.5%. The C
-encoder is about three times as fast.
+encoder is two to three times as fast.
 
 ### Compound dictionaries
 

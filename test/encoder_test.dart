@@ -20,11 +20,12 @@ const _largeTexts = {'bible', 'E.coli', 'world192'};
 const _isWeb = bool.fromEnvironment('dart.library.js_interop');
 
 // The supported qualities.
-const _qualities = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const _qualities = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
+// Qualities 10 and 11 are slow: fewer windows, the C fixtures cover others.
 final _textConfigs = [
   for (final quality in _qualities)
-    for (final windowBits in [10, 16, 22, 24]) (quality, windowBits),
+    for (final windowBits in quality < 10 ? [10, 16, 22, 24] : [10, 22]) (quality, windowBits),
 ];
 
 // From quality 2, encoding takes seconds per MB: large inputs are round-tripped
@@ -177,7 +178,7 @@ void main() {
       final input = assets['alice.txt']!;
       final random = Random(3);
 
-      for (final quality in [0, 1, 2, 4, 5, 9]) {
+      for (final quality in [0, 1, 2, 4, 5, 9, 10]) {
         for (final windowBits in [10, 16]) {
           final encoder = BrotliEncoder(quality: quality, windowBits: windowBits);
           final expected = _encodeInChunks(encoder, input, [input.length]);
@@ -355,15 +356,6 @@ void main() {
   });
 
   group('parameters', () {
-    test('qualities that are not supported yet are rejected', () {
-      for (var quality = 10; quality <= 11; quality++) {
-        final encoder = BrotliEncoder(quality: quality);
-
-        expect(() => encoder.convert([1]), throwsUnsupportedError);
-        expect(() => encoder.startChunkedConversion(_OutputSink(BytesBuilder())), throwsUnsupportedError);
-      }
-    });
-
     test('out of range values are rejected', () {
       for (final encoder in const [
         BrotliEncoder(quality: -1),
