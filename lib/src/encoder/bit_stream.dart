@@ -27,14 +27,27 @@ final class Histogram {
   final Uint32List data;
   int totalCount = 0;
 
+  /// The estimated cost of the histogram in bits, for clustering.
+  double bitCost = double.infinity;
+
   void add(int symbol) {
     data[symbol]++;
     totalCount++;
   }
 
+  /// `HistogramAddVector`.
+  void addVector(List<int> values, int start, int count) {
+    for (var i = start; i < start + count; i++) {
+      data[values[i]]++;
+    }
+
+    totalCount += count;
+  }
+
   void clear() {
     data.fillRange(0, data.length, 0);
     totalCount = 0;
+    bitCost = double.infinity;
   }
 }
 

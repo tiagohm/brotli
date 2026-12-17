@@ -63,7 +63,7 @@ int copyLengthCode(int copyLength) {
   }
 }
 
-int _combineLengthCodes(int insertCode, int copyCode, bool useLastDistance) {
+int combineLengthCodes(int insertCode, int copyCode, bool useLastDistance) {
   final bits64 = (copyCode & 0x7) | ((insertCode & 0x7) << 3);
 
   if (useLastDistance && insertCode < 8 && copyCode < 16) {
@@ -78,7 +78,7 @@ int _combineLengthCodes(int insertCode, int copyCode, bool useLastDistance) {
 
 /// The command prefix code (`GetLengthCode`).
 int lengthCode(int insertLength, int copyLength, bool useLastDistance) =>
-    _combineLengthCodes(insertLengthCode(insertLength), copyLengthCode(copyLength), useLastDistance);
+    combineLengthCodes(insertLengthCode(insertLength), copyLengthCode(copyLength), useLastDistance);
 
 /// Commands, as parallel arrays (`Command` in C).
 final class Commands {
@@ -145,24 +145,8 @@ final class Commands {
 
   /// `PrefixEncodeCopyDistance`.
   void _prefixEncodeCopyDistance(int i, int distanceCode, int numDirectCodes, int postfixBits) {
-    if (distanceCode < numDistanceShortCodes + numDirectCodes) {
-      distPrefix[i] = distanceCode;
-      distExtra[i] = 0;
-      return;
-    }
-
-    final dist = (1 << (postfixBits + 2)) + (distanceCode - numDistanceShortCodes - numDirectCodes);
-    final bucket = log2FloorNonZero(dist) - 1;
-    final postfixMask = (1 << postfixBits) - 1;
-    final postfix = dist & postfixMask;
-    final prefix = (dist >> bucket) & 1;
-    final offset = (2 + prefix) << bucket;
-    final nbits = bucket - postfixBits;
-
-    distPrefix[i] =
-        (nbits << 10) |
-        (numDistanceShortCodes + numDirectCodes + ((2 * (nbits - 1) + prefix) << postfixBits) + postfix);
-    distExtra[i] = (dist - offset) >> postfixBits;
+    distPrefix[i] = distancePrefix(distanceCode, numDirectCodes, postfixBits);
+    distExtra[i] = distanceExtraBits(distanceCode, numDirectCodes, postfixBits);
   }
 
   /// `CommandRestoreDistanceCode`.
@@ -204,4 +188,36 @@ final class Commands {
 
     return 3;
   }
+}
+
+/// The distance symbol of [distanceCode], with its number of extra bits in
+/// bits 10 and up (`PrefixEncodeCopyDistance`).
+int distancePrefix(int distanceCode, int numDirectCodes, int postfixBits) {
+  if (distanceCode < numDistanceShortCodes + numDirectCodes) {
+    return distanceCode;
+  }
+
+  final dist = (1 << (postfixBits + 2)) + (distanceCode - numDistanceShortCodes - numDirectCodes);
+  final bucket = log2FloorNonZero(dist) - 1;
+  final postfix = dist & ((1 << postfixBits) - 1);
+  final prefix = (dist >> bucket) & 1;
+  final nbits = bucket - postfixBits;
+
+  return (nbits << 10) |
+      (numDistanceShortCodes + numDirectCodes + ((2 * (nbits - 1) + prefix) << postfixBits) + postfix);
+}
+
+/// The extra bits of the distance symbol of [distanceCode]
+/// (`PrefixEncodeCopyDistance`).
+int distanceExtraBits(int distanceCode, int numDirectCodes, int postfixBits) {
+  if (distanceCode < numDistanceShortCodes + numDirectCodes) {
+    return 0;
+  }
+
+  final dist = (1 << (postfixBits + 2)) + (distanceCode - numDistanceShortCodes - numDirectCodes);
+  final bucket = log2FloorNonZero(dist) - 1;
+  final prefix = (dist >> bucket) & 1;
+  final offset = (2 + prefix) << bucket;
+
+  return (dist - offset) >> postfixBits;
 }

@@ -2,15 +2,14 @@
 
 ### Features
 
-- Brotli encoding, at compression levels 0 to 9
+- Brotli encoding, at every compression level, 0 to 11
   ([#4](https://github.com/tiagohm/brotli/issues/4)). `brotli.encode`,
   `brotliEncode` and the new `BrotliEncoder` converter compress bytes and
   streams, with the same output as the reference C encoder (as built by GCC or
   Clang for 64-bit platforms); `BrotliCodec` takes
   the `quality` (1 by default) and `windowBits` (22 by default) to use.
   `BrotliEncoderSink.flush` makes everything added so far decodable, as for
-  messages over a connection. Levels 10 and 11 are not supported yet, and throw
-  an `UnsupportedError`.
+  messages over a connection.
 - Streams are now decoded as their input arrives. Before, the chunked
   conversion sink (used by `brotli.decoder.bind`, `Stream.transform` and
   `decodeStream`) collected the whole compressed input and only decoded it when

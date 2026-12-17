@@ -20,11 +20,12 @@ const _largeTexts = {'bible', 'E.coli', 'world192'};
 const _isWeb = bool.fromEnvironment('dart.library.js_interop');
 
 // The supported qualities.
-const _qualities = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const _qualities = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
+// Qualities 10 and 11 are slow: fewer windows, the C fixtures cover others.
 final _textConfigs = [
   for (final quality in _qualities)
-    for (final windowBits in [10, 16, 22, 24]) (quality, windowBits),
+    for (final windowBits in quality < 10 ? [10, 16, 22, 24] : [10, 22]) (quality, windowBits),
 ];
 
 // From quality 2, encoding takes seconds per MB: large inputs are round-tripped
@@ -64,11 +65,16 @@ void main() {
   group('output of the reference encoder', () {
     for (final MapEntry(key: name, value: configs) in _fixtures.entries) {
       for (final (quality, windowBits) in configs) {
-        test('$name, quality $quality, window $windowBits', () {
-          final encoder = BrotliEncoder(quality: quality, windowBits: windowBits);
+        test(
+          '$name, quality $quality, window $windowBits',
+          () {
+            final encoder = BrotliEncoder(quality: quality, windowBits: windowBits);
 
-          expect(encoder.convert(assets['$name.txt']!), assets['encoded/$name.q$quality.w$windowBits.br']);
-        });
+            expect(encoder.convert(assets['$name.txt']!), assets['encoded/$name.q$quality.w$windowBits.br']);
+          },
+          // Levels 10 and 11 take seconds per MB on the web, close to the timeout.
+          skip: _isWeb && quality >= 10 && _largeTexts.contains(name) ? 'Too slow on the web' : false,
+        );
       }
     }
 
@@ -177,7 +183,7 @@ void main() {
       final input = assets['alice.txt']!;
       final random = Random(3);
 
-      for (final quality in [0, 1, 2, 4, 5, 9]) {
+      for (final quality in [0, 1, 2, 4, 5, 9, 10]) {
         for (final windowBits in [10, 16]) {
           final encoder = BrotliEncoder(quality: quality, windowBits: windowBits);
           final expected = _encodeInChunks(encoder, input, [input.length]);
@@ -355,15 +361,6 @@ void main() {
   });
 
   group('parameters', () {
-    test('qualities that are not supported yet are rejected', () {
-      for (var quality = 10; quality <= 11; quality++) {
-        final encoder = BrotliEncoder(quality: quality);
-
-        expect(() => encoder.convert([1]), throwsUnsupportedError);
-        expect(() => encoder.startChunkedConversion(_OutputSink(BytesBuilder())), throwsUnsupportedError);
-      }
-    });
-
     test('out of range values are rejected', () {
       for (final encoder in const [
         BrotliEncoder(quality: -1),
