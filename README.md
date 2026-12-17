@@ -99,8 +99,7 @@ import 'package:brotli/brotli.dart';
 
 final compressed = brotli.encode(utf8.encode(text)); // A Uint8List.
 
-// Choose the level (0 to 11, 1 by default) and the window size (10 to 24 bits,
-// 22 by default):
+// Choose the level (0 to 11, 1 by default) and the window size (10 to 24 bits, 22 by default):
 const encoder = BrotliEncoder(quality: 5, windowBits: 18);
 final smaller = encoder.convert(bytes);
 
@@ -148,26 +147,7 @@ sink
 The output is the same, byte for byte, as the one of the reference C encoder
 (`libbrotlienc` 1.2.0, as built by GCC or Clang for 64-bit platforms, as in
 most Linux distributions and Homebrew) with the same parameters. Higher levels
-compress better, but more slowly. On `bible.txt` (4.2 MiB of English text),
-with the Dart VM in AOT mode on one machine:
-
-| Level | Size  | Speed     |
-| ----: | ----: | --------: |
-|     0 | 37.9% | 50 MiB/s  |
-|     1 | 34.9% | 35 MiB/s  |
-|     2 | 33.0% | 21 MiB/s  |
-|     3 | 32.6% | 19 MiB/s  |
-|     4 | 29.6% | 13 MiB/s  |
-|     5 | 28.3% | 7.7 MiB/s |
-|     6 | 27.6% | 5.9 MiB/s |
-|     7 | 27.1% | 4.0 MiB/s |
-|     8 | 26.7% | 3.0 MiB/s |
-|     9 | 26.4% | 2.0 MiB/s |
-|    10 | 24.6% | 0.4 MiB/s |
-|    11 | 24.0% | 0.2 MiB/s |
-
-For comparison, `gzip -1`, `-6` and `-9` give 38.9%, 31.8% and 31.5%. The C
-encoder is two to three times as fast.
+compress better, but more slowly: see [Performance](#performance).
 
 Encoding and decoding run synchronously. In a Flutter app, compress or
 decompress large data in another isolate, with `Isolate.run` or `compute`, to
@@ -295,6 +275,35 @@ try {
 
 Truncated streams are rejected, while bytes after the end of a complete stream
 are ignored, as browsers and the reference C decoder do.
+
+## Performance
+
+Throughput for `bible.txt` (4.2 MiB of English text), compiled ahead of time
+(`dart compile exe`) with Dart 3.14 on an Intel Core i5-6500T, next to
+[brotli_fast](https://pub.dev/packages/brotli_fast) 1.0.0, another pure Dart
+implementation. The size is that of the output, as a share of the input.
+
+|                              |  `brotli` |  Size | `brotli_fast` |  Size |
+| ---------------------------- | --------: | ----: | ------------: | ----: |
+| Decoding (quality 11 stream) | 160 MiB/s |       |      42 MiB/s |       |
+| Encoding, quality 0          |  81 MiB/s | 37.9% |      32 MiB/s | 37.2% |
+| Encoding, quality 1          |  61 MiB/s | 34.9% |      31 MiB/s | 33.0% |
+| Encoding, quality 2          |  29 MiB/s | 33.0% |      23 MiB/s | 33.0% |
+| Encoding, quality 3          |  25 MiB/s | 32.6% |      22 MiB/s | 33.0% |
+| Encoding, quality 4          |  17 MiB/s | 29.6% |      23 MiB/s | 33.0% |
+| Encoding, quality 5          | 8.9 MiB/s | 28.3% |      22 MiB/s | 33.0% |
+| Encoding, quality 6          | 6.8 MiB/s | 27.6% |     5.9 MiB/s | 28.6% |
+| Encoding, quality 7          | 5.3 MiB/s | 27.1% |     4.5 MiB/s | 27.8% |
+| Encoding, quality 8          | 3.6 MiB/s | 26.7% |       3 MiB/s | 27.3% |
+| Encoding, quality 9          | 2.8 MiB/s | 26.4% |     2.2 MiB/s | 26.9% |
+| Encoding, quality 10         | 0.4 MiB/s | 24.6% |     0.6 MiB/s | 26.9% |
+| Encoding, quality 11         | 0.2 MiB/s | 24.0% |     0.4 MiB/s | 26.9% |
+
+The quality levels of this package are those of the reference encoder, whose
+output it reproduces, so each one costs what it costs there: from quality 4 on,
+more of the time goes into a smaller output. `brotli_fast` gives its qualities
+2 to 5 the same output, of the size of quality 2 here. Numbers change with the
+machine and the data.
 
 ## Development
 

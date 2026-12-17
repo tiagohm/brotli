@@ -12,6 +12,27 @@ import 'dart:typed_data';
 
 const _hashMul32 = 0x1E35A7BD;
 
+/// `kHashMul32`.
+const hashMul32 = _hashMul32;
+
+/// Whether several bytes of a list are read at once, through a `ByteData`
+/// view of it: on the Dart VM, where its accessors compile to single loads.
+/// On the web, reading them one by one is as fast.
+const hasWideLoads = bool.fromEnvironment('dart.library.io');
+
+final _noView = ByteData(0);
+
+/// A view of [data] to read several bytes at once where [hasWideLoads], and
+/// an empty one elsewhere.
+ByteData wideView(Uint8List data) => hasWideLoads ? ByteData.sublistView(data) : _noView;
+
+/// [load32], through the [view] of [data] where [hasWideLoads].
+int wideLoad32(Uint8List data, ByteData view, int p) =>
+    hasWideLoads ? view.getUint32(p, Endian.little) : load32(data, p);
+
+/// `kHashMul64`.
+const hashMul64 = _hashMul64High << 32 | _hashMul64Low;
+
 /// Whether integers are JavaScript numbers (dart2js).
 const _isJsNumber = identical(0, 0.0);
 

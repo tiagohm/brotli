@@ -128,10 +128,32 @@ final class Commands {
 
     insertLen[i] = insertLength;
     copyLen[i] = copyLength | (delta << 25);
-    // The distance prefix and extra bits are stored as if npostfix and
-    // ndirect were 0; they are recomputed later if needed.
-    _prefixEncodeCopyDistance(i, distanceCode, dist.numDirectCodes, dist.postfixBits);
-    cmdPrefix[i] = lengthCode(insertLength, copyLength + copyLengthCodeDelta, (distPrefix[i] & 0x3FF) == 0);
+
+    // `PrefixEncodeCopyDistance`. The distance prefix and extra bits are
+    // stored as if npostfix and ndirect were 0; they are recomputed later if
+    // needed.
+    final numDirectCodes = dist.numDirectCodes;
+
+    if (distanceCode < numDistanceShortCodes + numDirectCodes) {
+      distPrefix[i] = distanceCode;
+      distExtra[i] = 0;
+    } else {
+      final postfixBits = dist.postfixBits;
+      final offset = (1 << (postfixBits + 2)) + (distanceCode - numDistanceShortCodes - numDirectCodes);
+      final bucket = log2FloorNonZero(offset) - 1;
+      final prefix = (offset >> bucket) & 1;
+      final nbits = bucket - postfixBits;
+
+      distPrefix[i] =
+          (nbits << 10) |
+          (numDistanceShortCodes +
+              numDirectCodes +
+              ((2 * (nbits - 1) + prefix) << postfixBits) +
+              (offset & ((1 << postfixBits) - 1)));
+      distExtra[i] = (offset - ((2 + prefix) << bucket)) >> postfixBits;
+    }
+
+    cmdPrefix[i] = lengthCode(insertLength, copyLength + copyLengthCodeDelta, distanceCode == 0);
   }
 
   /// `InitInsertCommand`.
@@ -141,12 +163,6 @@ final class Commands {
     distExtra[i] = 0;
     distPrefix[i] = numDistanceShortCodes;
     cmdPrefix[i] = lengthCode(insertLength, 4, false);
-  }
-
-  /// `PrefixEncodeCopyDistance`.
-  void _prefixEncodeCopyDistance(int i, int distanceCode, int numDirectCodes, int postfixBits) {
-    distPrefix[i] = distancePrefix(distanceCode, numDirectCodes, postfixBits);
-    distExtra[i] = distanceExtraBits(distanceCode, numDirectCodes, postfixBits);
   }
 
   /// `CommandRestoreDistanceCode`.

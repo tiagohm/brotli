@@ -177,7 +177,7 @@ void _buildTree(HuffmanTreePool tree, int n) {
 ///
 /// [tree] needs room for `2 * length + 1` nodes.
 void createHuffmanTree(
-  List<int> data,
+  Uint32List data,
   int offset,
   int length,
   int treeLimit,

@@ -49,6 +49,18 @@
   `close`, and adding to it from the sink that receives its output throws a
   `StateError`. Output also comes in more, smaller chunks: whatever can be
   decoded from each chunk of input.
+- Decoding is faster: by about half for text, and more than twice as fast for
+  data that is mostly literals, as measured on the Dart VM (AOT). Commands are
+  decoded by a loop that keeps the bit reader in local variables, copies
+  within the window go 8 bytes at a time, the literals of a block type with a
+  single Huffman code skip the context lookup (as in the reference C decoder),
+  and the Huffman codes of a meta-block are read without allocating. Small
+  inputs gain the most from the last one.
+- Encoding is faster on the Dart VM, with the same output: by about 60% at
+  qualities 0 and 1, 30% to 45% from 2 to 4, and 15% to 40% from 5 to 9.
+  Qualities 10 and 11 gain little on text, and up to twice the speed on data
+  with long repetitions. Hashes and match lengths read 8 bytes at once, and
+  bits are written 8 bytes at once.
 
 ### Fixes
 
@@ -68,6 +80,15 @@
   distances again, which copies with distance code 0 don't do, so the next
   copies that referred to them could take other distances: the stream was
   decoded to other bytes, or rejected.
+- Streams with a distance code that gives a distance of 0 are rejected, as
+  RFC 7932 requires and the reference C decoder does. Like the reference Java
+  decoder, the decoder only rejected negative distances: for 0, it copied the
+  bytes that its buffer held where the copy went, so a corrupted stream could
+  be decoded to other data instead of being rejected.
+- A stream that ends too early is always rejected with the message "Truncated
+  input". Like the reference Java decoder, the decoder went on with the bytes
+  that its buffer held after the input until some check failed, so the message
+  was often that of another error, and depended on the platform.
 
 ## 1.0.0
 

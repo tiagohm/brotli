@@ -247,6 +247,37 @@ void main() {
       }
     });
 
+    test('that ends too early is reported as truncated, after output that is all right', () {
+      final input = assets['alice.window10.q5.br']!;
+      final expected = assets['alice.txt']!;
+      final isTruncated = isA<BrotliException>().having((e) => e.message, 'message', 'Truncated input');
+
+      // Wherever it ends: the bit reader holds bytes after the end of the
+      // input, which must never be decoded as if they were part of it. Cut at
+      // 45840 bytes, they gave 159 more bytes of output, then another error.
+      for (final end in [for (var end = 1; end < input.length; end += 997) end, 45840]) {
+        for (final chunkSize in [end, 1000]) {
+          final output = BytesBuilder();
+          final sink = brotli.decoder.startChunkedConversion(_OutputSink(output));
+          final reason = '$end bytes, in chunks of $chunkSize';
+
+          for (var start = 0; start < end; start += chunkSize) {
+            sink.addSlice(input, start, min(start + chunkSize, end), false);
+          }
+
+          expect(sink.close, throwsA(isTruncated), reason: reason);
+
+          final emitted = output.takeBytes();
+
+          expect(emitted.length, lessThanOrEqualTo(expected.length), reason: reason);
+          expect(emitted, Uint8List.sublistView(expected, 0, emitted.length), reason: reason);
+        }
+
+        // Decoded at once, it's the same error.
+        expect(() => brotli.decode(Uint8List.sublistView(input, 0, end)), throwsA(isTruncated), reason: '$end bytes');
+      }
+    });
+
     test('that ends too early is reported by decoded streams', () {
       final input = assets['alice.br']!;
       final stream = Stream<List<int>>.fromIterable([input.sublist(0, 1000), input.sublist(1000, 2000)]);

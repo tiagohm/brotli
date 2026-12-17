@@ -12,6 +12,7 @@ import 'entropy_encode.dart';
 import 'fast_log.dart';
 import 'fragment.dart';
 import 'hash.dart';
+import 'hasher.dart' show matchLengthWithin;
 
 /// The state kept between the fragments of a stream (`BrotliOnePassArena`).
 final class OnePassArena {
@@ -57,14 +58,22 @@ const _cmdHistoSeed = [
   1, 1, 1, 1, 0, 0, 0, 0, //
 ];
 
-int _hash(Uint8List data, int p, int tableBits) => hash5(data, p, tableBits);
+/// The hash of the 5 bytes at [p] (`Hash`).
+///
+/// Where [hasWideLoads], 8 bytes are read, here and in [_isMatch], which the
+/// margin kept at the end of the input leaves room for.
+int _hash(Uint8List data, ByteData view, int p, int tableBits) => hasWideLoads
+    ? ((view.getUint64(p, Endian.little) << 24) * hashMul32) >>> (64 - tableBits)
+    : hash5(data, p, tableBits);
 
-bool _isMatch(Uint8List data, int p1, int p2) =>
-    data[p1] == data[p2] &&
-    data[p1 + 1] == data[p2 + 1] &&
-    data[p1 + 2] == data[p2 + 2] &&
-    data[p1 + 3] == data[p2 + 3] &&
-    data[p1 + 4] == data[p2 + 4];
+/// Whether the 5 bytes at [p1] and [p2] are equal (`IsMatch`).
+bool _isMatch(Uint8List data, ByteData view, int p1, int p2) => hasWideLoads
+    ? ((view.getUint64(p1, Endian.little) ^ view.getUint64(p2, Endian.little)) << 24) == 0
+    : data[p1] == data[p2] &&
+          data[p1 + 1] == data[p2 + 1] &&
+          data[p1 + 2] == data[p2 + 2] &&
+          data[p1 + 3] == data[p2 + 3] &&
+          data[p1 + 4] == data[p2 + 4];
 
 /// Builds a literal prefix code from the statistics of `data[start:start+
 /// size]` before LZ77, and stores it. For long inputs, a sample is used, and
@@ -180,36 +189,26 @@ void _emitInsertLen(int insertLength, Uint8List depth, Uint16List bits, Uint32Li
     final nbits = log2FloorNonZero(tail) - 1;
     final prefix = tail >> nbits;
     final code = (nbits << 1) + prefix + 42;
-    writer
-      ..writeBits(depth[code], bits[code])
-      ..writeBits(nbits, tail - (prefix << nbits));
+    writer.writeBits2(depth[code], bits[code], nbits, tail - (prefix << nbits));
     histo[code]++;
   } else if (insertLength < 2114) {
     final tail = insertLength - 66;
     final nbits = log2FloorNonZero(tail);
     final code = nbits + 50;
-    writer
-      ..writeBits(depth[code], bits[code])
-      ..writeBits(nbits, tail - (1 << nbits));
+    writer.writeBits2(depth[code], bits[code], nbits, tail - (1 << nbits));
     histo[code]++;
   } else {
-    writer
-      ..writeBits(depth[61], bits[61])
-      ..writeBits(12, insertLength - 2114);
+    writer.writeBits2(depth[61], bits[61], 12, insertLength - 2114);
     histo[61]++;
   }
 }
 
 void _emitLongInsertLen(int insertLength, Uint8List depth, Uint16List bits, Uint32List histo, BitWriter writer) {
   if (insertLength < 22594) {
-    writer
-      ..writeBits(depth[62], bits[62])
-      ..writeBits(14, insertLength - 6210);
+    writer.writeBits2(depth[62], bits[62], 14, insertLength - 6210);
     histo[62]++;
   } else {
-    writer
-      ..writeBits(depth[63], bits[63])
-      ..writeBits(24, insertLength - 22594);
+    writer.writeBits2(depth[63], bits[63], 24, insertLength - 22594);
     histo[63]++;
   }
 }
@@ -223,22 +222,16 @@ void _emitCopyLen(int copyLength, Uint8List depth, Uint16List bits, Uint32List h
     final nbits = log2FloorNonZero(tail) - 1;
     final prefix = tail >> nbits;
     final code = (nbits << 1) + prefix + 20;
-    writer
-      ..writeBits(depth[code], bits[code])
-      ..writeBits(nbits, tail - (prefix << nbits));
+    writer.writeBits2(depth[code], bits[code], nbits, tail - (prefix << nbits));
     histo[code]++;
   } else if (copyLength < 2118) {
     final tail = copyLength - 70;
     final nbits = log2FloorNonZero(tail);
     final code = nbits + 28;
-    writer
-      ..writeBits(depth[code], bits[code])
-      ..writeBits(nbits, tail - (1 << nbits));
+    writer.writeBits2(depth[code], bits[code], nbits, tail - (1 << nbits));
     histo[code]++;
   } else {
-    writer
-      ..writeBits(depth[39], bits[39])
-      ..writeBits(24, copyLength - 2118);
+    writer.writeBits2(depth[39], bits[39], 24, copyLength - 2118);
     histo[39]++;
   }
 }
@@ -252,34 +245,26 @@ void _emitCopyLenLastDistance(int copyLength, Uint8List depth, Uint16List bits, 
     final nbits = log2FloorNonZero(tail) - 1;
     final prefix = tail >> nbits;
     final code = (nbits << 1) + prefix + 4;
-    writer
-      ..writeBits(depth[code], bits[code])
-      ..writeBits(nbits, tail - (prefix << nbits));
+    writer.writeBits2(depth[code], bits[code], nbits, tail - (prefix << nbits));
     histo[code]++;
   } else if (copyLength < 136) {
     final tail = copyLength - 8;
     final code = (tail >> 5) + 30;
-    writer
-      ..writeBits(depth[code], bits[code])
-      ..writeBits(5, tail & 31)
-      ..writeBits(depth[64], bits[64]);
+    writer.writeBits2(depth[code], bits[code], 5, tail & 31);
+    writer.writeBits(depth[64], bits[64]);
     histo[code]++;
     histo[64]++;
   } else if (copyLength < 2120) {
     final tail = copyLength - 72;
     final nbits = log2FloorNonZero(tail);
     final code = nbits + 28;
-    writer
-      ..writeBits(depth[code], bits[code])
-      ..writeBits(nbits, tail - (1 << nbits))
-      ..writeBits(depth[64], bits[64]);
+    writer.writeBits2(depth[code], bits[code], nbits, tail - (1 << nbits));
+    writer.writeBits(depth[64], bits[64]);
     histo[code]++;
     histo[64]++;
   } else {
-    writer
-      ..writeBits(depth[39], bits[39])
-      ..writeBits(24, copyLength - 2120)
-      ..writeBits(depth[64], bits[64]);
+    writer.writeBits2(depth[39], bits[39], 24, copyLength - 2120);
+    writer.writeBits(depth[64], bits[64]);
     histo[39]++;
     histo[64]++;
   }
@@ -291,14 +276,27 @@ void _emitDistance(int distance, Uint8List depth, Uint16List bits, Uint32List hi
   final prefix = (d >> nbits) & 1;
   final offset = (2 + prefix) << nbits;
   final code = 2 * (nbits - 1) + prefix + 80;
-  writer
-    ..writeBits(depth[code], bits[code])
-    ..writeBits(nbits, d - offset);
+  writer.writeBits2(depth[code], bits[code], nbits, d - offset);
   histo[code]++;
 }
 
 void _emitLiterals(Uint8List data, int start, int length, Uint8List depth, Uint16List bits, BitWriter writer) {
-  for (var j = 0; j < length; j++) {
+  var j = 0;
+
+  if (hasWideLoads) {
+    // Three literals, of at most 15 bits each, in a write.
+    for (; j + 3 <= length; j += 3) {
+      final l0 = data[start + j];
+      final l1 = data[start + j + 1];
+      final l2 = data[start + j + 2];
+      final depth0 = depth[l0];
+      final depth1 = depth0 + depth[l1];
+
+      writer.writeBits(depth1 + depth[l2], bits[l0] | (bits[l1] << depth0) | (bits[l2] << depth1));
+    }
+  }
+
+  for (; j < length; j++) {
     final literal = data[start + j];
     writer.writeBits(depth[literal], bits[literal]);
   }
@@ -347,6 +345,7 @@ void _compressFragmentFastImpl(
   int tableBits,
   BitWriter writer,
 ) {
+  final view = wideView(data);
   final cmdDepth = s.cmdDepth;
   final cmdBits = s.cmdBits;
   final cmdHisto = s.cmdHisto;
@@ -406,7 +405,7 @@ void _compressFragmentFastImpl(
           ? blockSize - minMatchLength
           : inputSize - windowGap;
       final ipLimit = input + lengthLimit;
-      var nextHash = _hash(data, ++ip, tableBits);
+      var nextHash = _hash(data, view, ++ip, tableBits);
 
       search:
       while (true) {
@@ -432,17 +431,17 @@ void _compressFragmentFastImpl(
               break search;
             }
 
-            nextHash = _hash(data, nextIp, tableBits);
+            nextHash = _hash(data, view, nextIp, tableBits);
             candidate = ip - lastDistance;
 
-            if (_isMatch(data, ip, candidate) && candidate < ip) {
+            if (_isMatch(data, view, ip, candidate) && candidate < ip) {
               table[hash] = ip - baseIp;
               break;
             }
 
             candidate = baseIp + table[hash];
             table[hash] = ip - baseIp;
-          } while (!_isMatch(data, ip, candidate));
+          } while (!_isMatch(data, view, ip, candidate));
 
           // An unreachable candidate: keep searching.
           if (ip - candidate > _maxDistance) {
@@ -456,7 +455,7 @@ void _compressFragmentFastImpl(
         // match right after it.
         {
           final base = ip;
-          final matched = 5 + findMatchLengthWithLimit(data, candidate + 5, ip + 5, ipEnd - ip - 5);
+          final matched = 5 + matchLengthWithin(data, view, candidate + 5, ip + 5, ipEnd - ip - 5);
           final distance = base - candidate;
           final insert = base - nextEmit;
 
@@ -493,13 +492,13 @@ void _compressFragmentFastImpl(
             break search;
           }
 
-          candidate = _updateTable(data, ip, baseIp, table, tableBits);
+          candidate = _updateTable(data, view, ip, baseIp, table, tableBits);
         }
 
-        while (_isMatch(data, ip, candidate)) {
+        while (_isMatch(data, view, ip, candidate)) {
           // Another match, with no literals before it.
           final base = ip;
-          final matched = 5 + findMatchLengthWithLimit(data, candidate + 5, ip + 5, ipEnd - ip - 5);
+          final matched = 5 + matchLengthWithin(data, view, candidate + 5, ip + 5, ipEnd - ip - 5);
 
           if (ip - candidate > _maxDistance) {
             break;
@@ -516,10 +515,10 @@ void _compressFragmentFastImpl(
             break search;
           }
 
-          candidate = _updateTable(data, ip, baseIp, table, tableBits);
+          candidate = _updateTable(data, view, ip, baseIp, table, tableBits);
         }
 
-        nextHash = _hash(data, ++ip, tableBits);
+        nextHash = _hash(data, view, ++ip, tableBits);
       }
     }
 
@@ -589,12 +588,12 @@ void _compressFragmentFastImpl(
 
 /// Updates the hash table with some positions within the last copy, then
 /// returns the candidate for the current position.
-int _updateTable(Uint8List data, int ip, int baseIp, Int32List table, int tableBits) {
-  table[_hash(data, ip - 3, tableBits)] = ip - baseIp - 3;
-  table[_hash(data, ip - 2, tableBits)] = ip - baseIp - 2;
-  table[_hash(data, ip - 1, tableBits)] = ip - baseIp - 1;
+int _updateTable(Uint8List data, ByteData view, int ip, int baseIp, Int32List table, int tableBits) {
+  table[_hash(data, view, ip - 3, tableBits)] = ip - baseIp - 3;
+  table[_hash(data, view, ip - 2, tableBits)] = ip - baseIp - 2;
+  table[_hash(data, view, ip - 1, tableBits)] = ip - baseIp - 1;
 
-  final curHash = _hash(data, ip, tableBits);
+  final curHash = _hash(data, view, ip, tableBits);
   final candidate = baseIp + table[curHash];
 
   table[curHash] = ip - baseIp;

@@ -12,7 +12,7 @@ void main() {
   late Map<String, Uint8List> assets;
 
   setUpAll(() async {
-    assets = await loadAssets(['alice.br', 'alice.txt', 'empty.br']);
+    assets = await loadAssets(['alice.br', 'alice.txt', 'empty.br', 'encoded/alice.q4.w10.br']);
   });
 
   // 16 MiB of zeros, in less than 100 bytes.
@@ -93,6 +93,25 @@ void main() {
       await done.future;
 
       expect(events, [isA<BrotliLimitException>()]);
+    });
+
+    test('does not take a truncated stream for one over the limit', () {
+      final input = assets['encoded/alice.q4.w10.br']!;
+      final decoder = BrotliDecoder(maxDecodedLength: assets['alice.txt']!.length);
+
+      // Cut where the bytes left in the buffer of the bit reader, after the
+      // input, read as the header of a meta-block that went over the limit.
+      for (final end in [29564, 29807, 30087, 59742]) {
+        final truncated = Uint8List.sublistView(input, 0, end);
+
+        for (final decode in [() => decoder.convert(truncated), () => _decodeInChunks(decoder, truncated, 1000)]) {
+          expect(
+            decode,
+            throwsA(allOf(isA<BrotliException>(), isNot(isA<BrotliLimitException>()))),
+            reason: '$end bytes',
+          );
+        }
+      }
     });
 
     test('does not count metadata', () {

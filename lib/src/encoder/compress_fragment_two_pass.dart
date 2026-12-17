@@ -12,6 +12,7 @@ import 'entropy_encode.dart';
 import 'fast_log.dart';
 import 'fragment.dart';
 import 'hash.dart';
+import 'hasher.dart' show matchLengthWithin;
 
 /// The size of the blocks of the second pass
 /// (`kCompressFragmentTwoPassBlockSize`).
@@ -39,7 +40,15 @@ final class TwoPassArena {
 
 const _maxDistance = (1 << 18) - 16;
 
-bool _isMatch(Uint8List data, int p1, int p2, int length) {
+/// Whether the [length] (4 or 6) bytes at [p1] and [p2] are equal (`IsMatch`).
+///
+/// Where [hasWideLoads], 8 bytes are read at both, which the margin kept at
+/// the end of the input leaves room for, as for the hashes.
+bool _isMatch(Uint8List data, ByteData view, int p1, int p2, int length) {
+  if (hasWideLoads) {
+    return ((view.getUint64(p1, Endian.little) ^ view.getUint64(p2, Endian.little)) << (64 - 8 * length)) == 0;
+  }
+
   if (data[p1] != data[p2] ||
       data[p1 + 1] != data[p2 + 1] ||
       data[p1 + 2] != data[p2 + 2] ||
@@ -49,6 +58,11 @@ bool _isMatch(Uint8List data, int p1, int p2, int length) {
 
   return length == 4 || (data[p1 + 4] == data[p2 + 4] && data[p1 + 5] == data[p2 + 5]);
 }
+
+/// The hash of the [minMatch] (4 or 6) bytes at [p] (`Hash`).
+int _hash(Uint8List data, ByteData view, int p, int minMatch, int tableBits) => hasWideLoads
+    ? ((view.getUint64(p, Endian.little) << (64 - 8 * minMatch)) * hashMul32) >>> (64 - tableBits)
+    : hash4or6(data, p, minMatch, tableBits);
 
 /// Builds the command and distance prefix codes from `cmdHisto` and stores
 /// them (`BuildAndStoreCommandPrefixCode`).
@@ -184,6 +198,7 @@ final class _Commands {
 /// blockSize]` (`CreateCommands`). Returns the number of literals.
 int _createCommands(
   Uint8List data,
+  ByteData view,
   int input,
   int blockSize,
   int inputSize,
@@ -200,8 +215,7 @@ int _createCommands(
   var nextEmit = input;
   var lastDistance = -1;
   var numLiterals = 0;
-
-  int hash(int p) => hash4or6(data, p, minMatch, tableBits);
+  final literalsView = wideView(literals);
 
   if (blockSize >= windowGap) {
     // For the last block, keep a 16-byte margin so that all distances are at
@@ -209,7 +223,7 @@ int _createCommands(
     // enough not to copy past the block.
     final lengthLimit = blockSize - minMatch < inputSize - windowGap ? blockSize - minMatch : inputSize - windowGap;
     final ipLimit = input + lengthLimit;
-    var nextHash = hash(++ip);
+    var nextHash = _hash(data, view, ++ip, minMatch, tableBits);
 
     search:
     while (true) {
@@ -235,17 +249,17 @@ int _createCommands(
             break search;
           }
 
-          nextHash = hash(nextIp);
+          nextHash = _hash(data, view, nextIp, minMatch, tableBits);
           candidate = ip - lastDistance;
 
-          if (_isMatch(data, ip, candidate, minMatch) && candidate < ip) {
+          if (_isMatch(data, view, ip, candidate, minMatch) && candidate < ip) {
             table[h] = ip - baseIp;
             break;
           }
 
           candidate = baseIp + table[h];
           table[h] = ip - baseIp;
-        } while (!_isMatch(data, ip, candidate, minMatch));
+        } while (!_isMatch(data, view, ip, candidate, minMatch));
 
         // An unreachable candidate: keep searching.
         if (ip - candidate > _maxDistance) {
@@ -260,13 +274,23 @@ int _createCommands(
       {
         final base = ip;
         final matched =
-            minMatch + findMatchLengthWithLimit(data, candidate + minMatch, ip + minMatch, ipEnd - ip - minMatch);
+            minMatch + matchLengthWithin(data, view, candidate + minMatch, ip + minMatch, ipEnd - ip - minMatch);
         final distance = base - candidate;
         final insert = base - nextEmit;
 
         ip += matched;
         commands.insertLen(insert);
-        literals.setRange(numLiterals, numLiterals + insert, data, nextEmit);
+
+        if (hasWideLoads && insert <= 16) {
+          // Most runs of literals are short. 16 bytes are copied, which both
+          // lists have: the input by its margin, the literals by their slack.
+          literalsView
+            ..setUint64(numLiterals, view.getUint64(nextEmit, Endian.little), Endian.little)
+            ..setUint64(numLiterals + 8, view.getUint64(nextEmit + 8, Endian.little), Endian.little);
+        } else {
+          literals.setRange(numLiterals, numLiterals + insert, data, nextEmit);
+        }
+
         numLiterals += insert;
 
         if (distance == lastDistance) {
@@ -286,14 +310,14 @@ int _createCommands(
 
         // Unlike the update after the next matches, the third position uses
         // the hash of the first one, as in C.
-        candidate = _updateTable(data, ip, baseIp, table, tableBits, minMatch, true);
+        candidate = _updateTable(data, view, ip, baseIp, table, tableBits, minMatch, true);
       }
 
-      while (ip - candidate <= _maxDistance && _isMatch(data, ip, candidate, minMatch)) {
+      while (ip - candidate <= _maxDistance && _isMatch(data, view, ip, candidate, minMatch)) {
         // Another match, with no literals before it.
         final base = ip;
         final matched =
-            minMatch + findMatchLengthWithLimit(data, candidate + minMatch, ip + minMatch, ipEnd - ip - minMatch);
+            minMatch + matchLengthWithin(data, view, candidate + minMatch, ip + minMatch, ipEnd - ip - minMatch);
 
         ip += matched;
         lastDistance = base - candidate;
@@ -307,10 +331,10 @@ int _createCommands(
           break search;
         }
 
-        candidate = _updateTable(data, ip, baseIp, table, tableBits, minMatch, false);
+        candidate = _updateTable(data, view, ip, baseIp, table, tableBits, minMatch, false);
       }
 
-      nextHash = hash(++ip);
+      nextHash = _hash(data, view, ++ip, minMatch, tableBits);
     }
   }
 
@@ -332,8 +356,17 @@ int _createCommands(
 /// With 4-byte matches, the first update after literals stores the hash of
 /// `ip - 3` for `ip - 1`, where the next ones use the hash of `ip - 1`: the
 /// reference encoder does so, and the output must be the same.
-int _updateTable(Uint8List data, int ip, int baseIp, Int32List table, int tableBits, int minMatch, bool afterLiterals) {
-  int hash(int p) => hash4or6(data, p, minMatch, tableBits);
+int _updateTable(
+  Uint8List data,
+  ByteData view,
+  int ip,
+  int baseIp,
+  Int32List table,
+  int tableBits,
+  int minMatch,
+  bool afterLiterals,
+) {
+  int hash(int p) => _hash(data, view, p, minMatch, tableBits);
   int curHash;
 
   if (minMatch == 4) {
@@ -415,15 +448,35 @@ void _storeCommands(
     final code = command & 0xFF;
     final extra = command >> 8;
 
-    writer
-      ..writeBits(cmdDepth[code], cmdBits[code])
-      ..writeBits(_numExtraBits[code], extra);
+    if (hasWideLoads) {
+      // At most 15 and 24 bits.
+      final depth = cmdDepth[code];
+
+      writer.writeBits(depth + _numExtraBits[code], cmdBits[code] | (extra << depth));
+    } else {
+      writer
+        ..writeBits(cmdDepth[code], cmdBits[code])
+        ..writeBits(_numExtraBits[code], extra);
+    }
 
     if (code < 24) {
-      final insert = _insertOffset[code] + extra;
+      final end = literal + _insertOffset[code] + extra;
 
-      for (var j = 0; j < insert; j++) {
-        final l = literals[literal++];
+      if (hasWideLoads) {
+        // Three literals, of at most 15 bits each, in a write.
+        for (; literal + 3 <= end; literal += 3) {
+          final l0 = literals[literal];
+          final l1 = literals[literal + 1];
+          final l2 = literals[literal + 2];
+          final depth0 = litDepth[l0];
+          final depth1 = depth0 + litDepth[l1];
+
+          writer.writeBits(depth1 + litDepth[l2], litBits[l0] | (litBits[l1] << depth0) | (litBits[l2] << depth1));
+        }
+      }
+
+      for (; literal < end; literal++) {
+        final l = literals[literal];
         writer.writeBits(litDepth[l], litBits[l]);
       }
     }
@@ -474,11 +527,15 @@ void compressFragmentTwoPass(
   final baseIp = input;
   final bufferSize = inputSize < twoPassBlockSize ? inputSize : twoPassBlockSize;
 
-  if (s.literals.length < bufferSize) {
+  // The literals have room for the 16 bytes that `_createCommands` copies at
+  // once.
+  if (s.literals.length < bufferSize + 16) {
     s
-      ..literals = Uint8List(bufferSize)
+      ..literals = Uint8List(bufferSize + 16)
       ..commands = Uint32List(bufferSize);
   }
+
+  final view = wideView(data);
 
   var start = input;
   var remaining = inputSize;
@@ -488,6 +545,7 @@ void compressFragmentTwoPass(
     final commands = _Commands(s.commands);
     final numLiterals = _createCommands(
       data,
+      view,
       start,
       blockSize,
       remaining,

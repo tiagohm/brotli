@@ -59,6 +59,29 @@ int matchLength(Uint8List s1, int p1, Uint8List s2, int p2, int limit) {
   return matched;
 }
 
+/// [matchLength] of two positions of [data], whose [view] compares 8 bytes at
+/// once where [hasWideLoads] (`FindMatchLengthWithLimit`).
+int matchLengthWithin(Uint8List data, ByteData view, int p1, int p2, int limit) {
+  var matched = 0;
+
+  if (hasWideLoads) {
+    for (; matched + 8 <= limit; matched += 8) {
+      final difference = view.getUint64(p1 + matched, Endian.little) ^ view.getUint64(p2 + matched, Endian.little);
+
+      if (difference != 0) {
+        // Its lowest bit set is in the first byte that differs.
+        return matched + (((difference & -difference).bitLength - 1) >> 3);
+      }
+    }
+  }
+
+  while (matched < limit && data[p1 + matched] == data[p2 + matched]) {
+    matched++;
+  }
+
+  return matched;
+}
+
 /// `PrepareDistanceCache`: adds variations of the last two distances after
 /// the first four.
 void extendDistanceCache(Int32List distanceCache, int numDistances) {
@@ -102,6 +125,20 @@ abstract base class Hasher {
 
   int dictNumLookups = 0;
   int dictNumMatches = 0;
+
+  /// The data that [_view] is a view of.
+  Uint8List? _viewed;
+  ByteData _view = wideView(Uint8List(0));
+
+  /// [wideView] of [data], which is the same list in most calls.
+  ByteData viewOf(Uint8List data) {
+    if (identical(data, _viewed)) {
+      return _view;
+    }
+
+    _viewed = data;
+    return _view = wideView(data);
+  }
 
   void prepare(bool oneShot, int inputSize, Uint8List data);
 
@@ -266,6 +303,12 @@ final class QuicklyHasher extends Hasher {
 
   int _hashBytes(Uint8List data, int p) => hash64(data, p, hashLength, bucketBits);
 
+  /// [_hashBytes], from the 8 bytes at [p] where [hasWideLoads]: positions
+  /// are only hashed where 8 bytes follow ([hashTypeLength]).
+  int _hash(Uint8List data, ByteData view, int p) => hasWideLoads
+      ? ((view.getUint64(p, Endian.little) << (64 - 8 * hashLength)) * hashMul64) >>> (64 - bucketBits)
+      : hash64(data, p, hashLength, bucketBits);
+
   @override
   void prepare(bool oneShot, int inputSize, Uint8List data) {
     // Partial preparation is 100 times slower (per socket).
@@ -289,15 +332,25 @@ final class QuicklyHasher extends Hasher {
   }
 
   @override
-  void store(Uint8List data, int mask, int ix) {
-    final key = _hashBytes(data, ix & mask);
+  void store(Uint8List data, int mask, int ix) => storeRange(data, mask, ix, ix + 1);
+
+  @override
+  void storeRange(Uint8List data, int mask, int start, int end) {
+    final view = viewOf(data);
+    final buckets = _buckets;
 
     if (_sweep == 1) {
-      _buckets[key] = ix;
+      for (var ix = start; ix < end; ix++) {
+        buckets[_hash(data, view, ix & mask)] = ix;
+      }
     } else {
-      // Wiggle the value within the bucket sweep range.
-      final offset = ix & _sweepMask;
-      _buckets[(key + offset) & _bucketMask] = ix;
+      final sweepMask = _sweepMask;
+      final bucketMask = _bucketMask;
+
+      for (var ix = start; ix < end; ix++) {
+        // Wiggle the value within the bucket sweep range.
+        buckets[(_hash(data, view, ix & mask) + (ix & sweepMask)) & bucketMask] = ix;
+      }
     }
   }
 
@@ -314,11 +367,12 @@ final class QuicklyHasher extends Hasher {
     int maxDistance,
     HasherSearchResult out,
   ) {
+    final view = viewOf(data);
     final buckets = _buckets;
     final bestLenIn = out.len;
     final curIxMasked = curIx & mask;
     var compareChar = data[curIxMasked + bestLenIn];
-    final key = _hashBytes(data, curIxMasked);
+    final key = _hash(data, view, curIxMasked);
     final minScore = out.score;
     var bestScore = out.score;
     var bestLen = bestLenIn;
@@ -330,7 +384,7 @@ final class QuicklyHasher extends Hasher {
       final prevIx = (curIx - cachedBackward) & mask;
 
       if (compareChar == data[prevIx + bestLen]) {
-        final len = matchLength(data, prevIx, data, curIxMasked, maxLength);
+        final len = matchLengthWithin(data, view, prevIx, curIxMasked, maxLength);
 
         if (len >= 4) {
           final score = backwardReferenceScoreUsingLastDistance(len);
@@ -371,7 +425,7 @@ final class QuicklyHasher extends Hasher {
         return;
       }
 
-      final len = matchLength(data, prevIx, data, curIxMasked, maxLength);
+      final len = matchLengthWithin(data, view, prevIx, curIxMasked, maxLength);
 
       if (len >= 4) {
         final score = backwardReferenceScore(len, backward);
@@ -386,10 +440,11 @@ final class QuicklyHasher extends Hasher {
       }
     } else {
       final sweep = _sweep;
-      final keyOut = (key + (((curIx & _sweepMask) >> 3) << 3)) & _bucketMask;
+      final bucketMask = _bucketMask;
+      final keyOut = (key + (((curIx & _sweepMask) >> 3) << 3)) & bucketMask;
 
       for (var i = 0; i < sweep; i++) {
-        var prevIx = buckets[(key + (i << 3)) & _bucketMask];
+        var prevIx = buckets[(key + (i << 3)) & bucketMask];
         final backward = curIx - prevIx;
 
         prevIx &= mask;
@@ -402,7 +457,7 @@ final class QuicklyHasher extends Hasher {
           continue;
         }
 
-        final len = matchLength(data, prevIx, data, curIxMasked, maxLength);
+        final len = matchLengthWithin(data, view, prevIx, curIxMasked, maxLength);
 
         if (len >= 4) {
           final score = backwardReferenceScore(len, backward);
@@ -479,6 +534,21 @@ final class LongestMatchHasher extends Hasher {
     return is64 ? hash64(data, p, 5, bits) : hash32(data, p, bits);
   }
 
+  /// [_hashBytes], given the 4 bytes at [p].
+  int _hashFrom(Uint8List data, int p, int first4) {
+    final bits = hasTags ? bucketBits + 8 : bucketBits;
+
+    if (!is64) {
+      return mul32(first4, hashMul32) >>> (32 - bits);
+    }
+
+    if (hasWideLoads) {
+      return (((first4 | (data[p + 4] << 32)) << 24) * hashMul64) >>> (64 - bits);
+    }
+
+    return hash64(data, p, 5, bits);
+  }
+
   @override
   void prepare(bool oneShot, int inputSize, Uint8List data) {
     final empty = hasTags ? 65535 : 0;
@@ -496,21 +566,39 @@ final class LongestMatchHasher extends Hasher {
   }
 
   @override
-  void store(Uint8List data, int mask, int ix) {
-    final hash = _hashBytes(data, ix & mask);
+  void store(Uint8List data, int mask, int ix) => storeRange(data, mask, ix, ix + 1);
+
+  @override
+  void storeRange(Uint8List data, int mask, int start, int end) {
+    final view = viewOf(data);
+    final num = _num;
+    final buckets = _buckets;
+    final blockBits = this.blockBits;
+    final blockMask = _blockMask;
 
     if (hasTags) {
-      final key = hash >> 8;
-      final offset = (_num[key] & _blockMask) + (key << blockBits);
+      final tags = _tags;
 
-      _num[key]--;
-      _buckets[offset] = ix;
-      _tags[offset] = hash & 0xFF;
+      for (var ix = start; ix < end; ix++) {
+        final p = ix & mask;
+        final hash = _hashFrom(data, p, wideLoad32(data, view, p));
+        final key = hash >> 8;
+        final count = num[key];
+        final offset = (count & blockMask) + (key << blockBits);
+
+        num[key] = count - 1;
+        buckets[offset] = ix;
+        tags[offset] = hash & 0xFF;
+      }
     } else {
-      final offset = (_num[hash] & _blockMask) + (hash << blockBits);
+      for (var ix = start; ix < end; ix++) {
+        final p = ix & mask;
+        final hash = _hashFrom(data, p, wideLoad32(data, view, p));
+        final count = num[hash];
 
-      _num[hash]++;
-      _buckets[offset] = ix;
+        num[hash] = count + 1;
+        buckets[(count & blockMask) + (hash << blockBits)] = ix;
+      }
     }
   }
 
@@ -530,12 +618,16 @@ final class LongestMatchHasher extends Hasher {
     int maxDistance,
     HasherSearchResult out,
   ) {
+    final view = viewOf(data);
+    final hasTags = this.hasTags;
+    final is64 = this.is64;
     final curIxMasked = curIx & mask;
     // Don't accept a short copy from far away.
     final minScore = out.score;
     var bestScore = out.score;
     var bestLen = out.len;
-    final hash = _hashBytes(data, curIxMasked);
+    final first4 = wideLoad32(data, view, curIxMasked);
+    final hash = _hashFrom(data, curIxMasked, first4);
     final key = hasTags ? hash >> 8 : hash;
     final bucket = key << blockBits;
 
@@ -561,7 +653,7 @@ final class LongestMatchHasher extends Hasher {
         continue;
       }
 
-      final len = matchLength(data, prevIx, data, curIxMasked, maxLength);
+      final len = matchLengthWithin(data, view, prevIx, curIxMasked, maxLength);
 
       if (len >= 3 || (len == 2 && i < 2)) {
         var score = backwardReferenceScoreUsingLastDistance(len);
@@ -588,8 +680,8 @@ final class LongestMatchHasher extends Hasher {
       bestLen = 3;
     }
 
-    final first4 = load32(data, curIxMasked);
-    final num = _num[key];
+    final nums = _num;
+    final num = nums[key];
     final blockMask = _blockMask;
     final buckets = _buckets;
     final tags = _tags;
@@ -600,55 +692,63 @@ final class LongestMatchHasher extends Hasher {
     final count = _blockSize < used ? _blockSize : used;
     final head = hasTags ? num + 1 : num - 1;
 
-    for (var k = 0; k < count; k++) {
-      final slot = (hasTags ? head + k : head - k) & blockMask;
+    // Nothing is compared past the end of the data.
+    if (curIxMasked + bestLen <= mask) {
+      // The 4 bytes that a longer match must have, ending after `bestLen`.
+      var last4 = wideLoad32(data, view, curIxMasked + bestLen - 3);
 
-      if (hasTags && tags[bucket + slot] != tag) {
-        continue;
-      }
+      for (var k = 0; k < count; k++) {
+        final slot = bucket + ((hasTags ? head + k : head - k) & blockMask);
 
-      var prevIx = buckets[bucket + slot];
-      final backward = curIx - prevIx;
-
-      if (backward < 0 || backward > maxBackward) {
-        break;
-      }
-
-      prevIx &= mask;
-
-      if (curIxMasked + bestLen > mask) {
-        break;
-      }
-
-      if (prevIx + bestLen > mask || load32(data, curIxMasked + bestLen - 3) != load32(data, prevIx + bestLen - 3)) {
-        continue;
-      }
-
-      int len;
-
-      if (is64) {
-        if (first4 != load32(data, prevIx)) {
+        if (hasTags && tags[slot] != tag) {
           continue;
         }
 
-        len = matchLength(data, prevIx + 4, data, curIxMasked + 4, maxLength - 4) + 4;
-      } else {
-        len = matchLength(data, prevIx, data, curIxMasked, maxLength);
+        var prevIx = buckets[slot];
+        final backward = curIx - prevIx;
 
-        if (len < 4) {
+        if (backward < 0 || backward > maxBackward) {
+          break;
+        }
+
+        prevIx &= mask;
+
+        if (prevIx + bestLen > mask || last4 != wideLoad32(data, view, prevIx + bestLen - 3)) {
           continue;
         }
-      }
 
-      final score = backwardReferenceScore(len, backward);
+        int len;
 
-      if (bestScore < score) {
-        bestScore = score;
-        bestLen = len;
-        out
-          ..len = bestLen
-          ..distance = backward
-          ..score = bestScore;
+        if (is64) {
+          if (first4 != wideLoad32(data, view, prevIx)) {
+            continue;
+          }
+
+          len = matchLengthWithin(data, view, prevIx + 4, curIxMasked + 4, maxLength - 4) + 4;
+        } else {
+          len = matchLengthWithin(data, view, prevIx, curIxMasked, maxLength);
+
+          if (len < 4) {
+            continue;
+          }
+        }
+
+        final score = backwardReferenceScore(len, backward);
+
+        if (bestScore < score) {
+          bestScore = score;
+          bestLen = len;
+          out
+            ..len = bestLen
+            ..distance = backward
+            ..score = bestScore;
+
+          if (curIxMasked + bestLen > mask) {
+            break;
+          }
+
+          last4 = wideLoad32(data, view, curIxMasked + bestLen - 3);
+        }
       }
     }
 
@@ -656,9 +756,9 @@ final class LongestMatchHasher extends Hasher {
 
     if (hasTags) {
       tags[bucket + (num & blockMask)] = tag;
-      _num[key] = num - 1;
+      nums[key] = num - 1;
     } else {
-      _num[key] = num + 1;
+      nums[key] = num + 1;
     }
 
     if (minScore == out.score) {
@@ -766,6 +866,7 @@ final class ForgetfulChainHasher extends Hasher {
     int maxDistance,
     HasherSearchResult out,
   ) {
+    final view = viewOf(data);
     final curIxMasked = curIx & mask;
     // Don't accept a short copy from far away.
     final minScore = out.score;
@@ -792,7 +893,7 @@ final class ForgetfulChainHasher extends Hasher {
       }
 
       final prevIx = (curIx - backward) & mask;
-      final len = matchLength(data, prevIx, data, curIxMasked, maxLength);
+      final len = matchLengthWithin(data, view, prevIx, curIxMasked, maxLength);
 
       if (len >= 2) {
         var score = backwardReferenceScoreUsingLastDistance(len);
@@ -849,7 +950,7 @@ final class ForgetfulChainHasher extends Hasher {
         continue;
       }
 
-      final len = matchLength(data, prevIx, data, curIxMasked, maxLength);
+      final len = matchLengthWithin(data, view, prevIx, curIxMasked, maxLength);
 
       if (len >= 4) {
         final score = backwardReferenceScore(len, backward);

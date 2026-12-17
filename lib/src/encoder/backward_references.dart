@@ -4,7 +4,6 @@
 //
 // ignore_for_file: public_member_api_docs
 
-import 'dart:math';
 import 'dart:typed_data';
 
 import 'command.dart';
@@ -13,6 +12,10 @@ import 'hasher.dart';
 import 'static_dictionary.dart';
 
 const _windowGap = 16;
+
+// `min` and `max` of integers: those of `dart:math` also take doubles.
+int _min(int a, int b) => a < b ? a : b;
+int _max(int a, int b) => a > b ? a : b;
 
 /// `ComputeDistanceCode`: the distance short code of [distance] if it is one
 /// of the cached ones, or `distance + 15`.
@@ -90,8 +93,8 @@ void createBackwardReferences(
 
   while (position + hasher.hashTypeLength < posEnd) {
     var maxLength = posEnd - position;
-    var maxDistance = min(position, maxBackwardLimit);
-    var dictionaryStart = min(position, maxBackwardLimit);
+    var maxDistance = _min(position, maxBackwardLimit);
+    var dictionaryStart = _min(position, maxBackwardLimit);
 
     sr
       ..len = 0
@@ -131,12 +134,12 @@ void createBackwardReferences(
         const costDiffLazy = 175;
 
         sr2
-          ..len = quality < 5 ? min(sr.len - 1, maxLength) : 0
+          ..len = quality < 5 ? _min(sr.len - 1, maxLength) : 0
           ..lenCodeDelta = 0
           ..distance = 0
           ..score = minScore;
-        maxDistance = min(position + 1, maxBackwardLimit);
-        dictionaryStart = min(position + 1, maxBackwardLimit);
+        maxDistance = _min(position + 1, maxBackwardLimit);
+        dictionaryStart = _min(position + 1, maxBackwardLimit);
         hasher.findLongestMatch(
           dictionary,
           ringBuffer,
@@ -175,7 +178,7 @@ void createBackwardReferences(
       }
 
       applyRandomHeuristics = position + 2 * sr.len + randomHeuristicsWindowSize;
-      dictionaryStart = min(position, maxBackwardLimit);
+      dictionaryStart = _min(position, maxBackwardLimit);
 
       // The first 16 codes are special short codes, and the smallest offset
       // is 1.
@@ -197,10 +200,10 @@ void createBackwardReferences(
       // Store the hashes of the copied bytes, as far as there are enough bytes
       // left, and not all of them for runs.
       var rangeStart = position + 2;
-      final rangeEnd = min(position + sr.len, storeEnd);
+      final rangeEnd = _min(position + sr.len, storeEnd);
 
       if (sr.distance < (sr.len >> 2)) {
-        rangeStart = min(rangeEnd, max(rangeStart, position + sr.len - (sr.distance << 2)));
+        rangeStart = _min(rangeEnd, _max(rangeStart, position + sr.len - (sr.distance << 2)));
       }
 
       hasher.storeRange(ringBuffer, ringBufferMask, rangeStart, rangeEnd);
@@ -216,16 +219,16 @@ void createBackwardReferences(
         if (position > applyRandomHeuristics + 4 * randomHeuristicsWindowSize) {
           // Not compressible for long: store fewer hashes, which are less
           // likely to be useful.
-          final margin = max(hasher.storeLookahead - 1, 4);
-          final positionJump = min(position + 16, posEnd - margin);
+          final margin = _max(hasher.storeLookahead - 1, 4);
+          final positionJump = _min(position + 16, posEnd - margin);
 
           for (; position < positionJump; position += 4) {
             hasher.store(ringBuffer, ringBufferMask, position);
             insertLength += 4;
           }
         } else {
-          final margin = max(hasher.storeLookahead - 1, 2);
-          final positionJump = min(position + 8, posEnd - margin);
+          final margin = _max(hasher.storeLookahead - 1, 2);
+          final positionJump = _min(position + 8, posEnd - margin);
 
           for (; position < positionJump; position += 2) {
             hasher.store(ringBuffer, ringBufferMask, position);

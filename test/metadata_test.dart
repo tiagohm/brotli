@@ -206,6 +206,58 @@ void main() {
       }
     });
 
+    test('only receives blocks of the stream, wherever it is truncated', () {
+      final isTruncated = isA<BrotliException>().having((e) => e.message, 'message', 'Truncated input');
+
+      for (final quality in [0, 5, 11]) {
+        final input = assets['encoded/unicode.metadata.q$quality.w16.br']!;
+        final expected = expectedMetadata();
+
+        // A decoder that goes on with what its buffer holds after the end of
+        // the input finds metadata blocks there, or other content for those
+        // of the stream.
+        for (var end = 0; end < input.length; end += end < 64 ? 1 : 23) {
+          final truncated = Uint8List.sublistView(input, 0, end);
+
+          for (final atOnce in [true, false]) {
+            final received = <(int, List<int>)>[];
+            final decoder = BrotliDecoder(onMetadata: (metadata, position) => received.add((position, metadata)));
+            final reason = 'quality $quality, $end bytes, ${atOnce ? 'at once' : 'in chunks'}';
+
+            expect(
+              () {
+                if (atOnce) {
+                  decoder.convert(truncated);
+                } else {
+                  final sink = decoder.startChunkedConversion(_CallbackSink((_) {}));
+
+                  for (var start = 0; start < end; start += 100) {
+                    sink.addSlice(truncated, start, min(start + 100, end), false);
+                  }
+
+                  sink.close();
+                }
+              },
+              throwsA(isTruncated),
+              reason: reason,
+            );
+
+            expect(received.length, lessThanOrEqualTo(expected.length), reason: reason);
+            expect(
+              [for (final (position, _) in received) position],
+              [for (final (position, _) in expected.take(received.length)) position],
+              reason: reason,
+            );
+            expect(
+              [for (final (_, metadata) in received) metadata],
+              [for (final (_, metadata) in expected.take(received.length)) metadata],
+              reason: reason,
+            );
+          }
+        }
+      }
+    });
+
     test('is called as soon as the metadata block is received', () {
       for (final quality in [0, 1, 2, 4, 5, 9, 11]) {
         final decoded = BytesBuilder();

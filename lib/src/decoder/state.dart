@@ -10,7 +10,11 @@ import 'input_stream.dart';
 /// emit monomorphic, bounds-checked element accesses in the hot decoding loop.
 final class State {
   Int8List ringBuffer = Int8List(0);
+
+  /// A view of [ringBuffer], for copies of several bytes at once.
+  ByteData ringBufferData = ByteData(0);
   Int8List contextModes = Int8List(0);
+  Int8List trivialLiteralContexts = Int8List(0);
   Int8List contextMap = Int8List(0);
   Int8List distContextMap = Int8List(0);
   Int8List distExtraBits = Int8List(0);
@@ -23,6 +27,14 @@ final class State {
   Int32List commandTreeGroup = Int32List(0);
   Int32List distanceTreeGroup = Int32List(0);
   Int32List distOffset = Int32List(0);
+
+  // Buffers of the Huffman code reader, reused for every code.
+  Int32List codeLengths = Int32List(0);
+  Int32List sortedSymbols = Int32List(0);
+  final Int32List codeLengthCodeLengths = Int32List(18);
+  final Int32List codeLengthTable = Int32List(32 + 1);
+  final Int32List lengthCounts = Int32List(16);
+  final Int32List lengthOffsets = Int32List(16);
 
   int accumulator = 0;
 
@@ -63,6 +75,9 @@ final class State {
   int maxRingBufferSize = 0;
   int ringBufferSize = 0;
   int expectedTotalSize = 0;
+
+  /// The length of the compressed input when it is given at once, or 0.
+  int inputLength = 0;
   int outputOffset = 0;
   int outputLength = 0;
   int outputUsed = 0;
@@ -107,7 +122,7 @@ final class State {
   int halfWaterline = 0;
   int isStreaming = 0;
   int isCareful = 0;
-  final Int32List snapshot = Int32List(37);
+  final Int32List snapshot = Int32List(38);
   int snapshotBits = 0;
 
   // Progress through the Huffman trees of a meta-block header.

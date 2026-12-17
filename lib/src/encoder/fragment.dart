@@ -48,15 +48,3 @@ void writeLastEmptyMetaBlock(BitWriter writer) {
     ..writeBits(1, 1)
     ..alignToByte();
 }
-
-/// The number of equal bytes at [s1] and [s2], up to [limit]
-/// (`FindMatchLengthWithLimit`).
-int findMatchLengthWithLimit(Uint8List data, int s1, int s2, int limit) {
-  var matched = 0;
-
-  while (matched < limit && data[s1 + matched] == data[s2 + matched]) {
-    matched++;
-  }
-
-  return matched;
-}
