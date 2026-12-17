@@ -1,5 +1,5 @@
-# Publishes the package to pub.dev when a version tag (e.g. `v1.0.0`) is
-# pushed.
+# Publishes the package to pub.dev when a version tag without a `v` prefix
+# (e.g. `1.0.0`) is pushed.
 #
 # Requires automated publishing to be enabled on pub.dev
 # (https://pub.dev/packages/brotli/admin), for this repository and the

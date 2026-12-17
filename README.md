@@ -257,8 +257,8 @@ try {
 
 Since every part of a stream declares its length before its data, the part
 that would go past the limit is rejected before it is decompressed, whether the
-stream is decoded at once or as a stream. A `BrotliLimitException` is a `BrotliException`, so code that
-rejects invalid data rejects it too.
+stream is decoded at once or as a stream. A `BrotliLimitException` is a
+`BrotliException`, so code that rejects invalid data rejects it too.
 
 ### Error handling
 
@@ -310,12 +310,17 @@ machine and the data.
 ```sh
 dart pub get
 dart format .
-dart analyze
+dart analyze --fatal-infos
 dart test                                # Dart VM
 dart test -p chrome                      # Web (dart2js)
 dart test -p chrome -c dart2wasm         # Web (WebAssembly)
-dart run benchmark/decode_benchmark.dart # Decoding throughput
-dart run benchmark/encode_benchmark.dart # Encoding throughput
+```
+
+The benchmarks are meant to be compiled ahead of time:
+
+```sh
+dart compile exe benchmark/decode_benchmark.dart -o build/bench.exe && build/bench.exe
+dart compile exe benchmark/encode_benchmark.dart -o build/encode.exe && build/encode.exe 0 1 5 9
 ```
 
 ## License
