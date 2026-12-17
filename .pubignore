@@ -10,3 +10,6 @@ doc/api/
 
 # Development scripts.
 /tool/
+
+# Guidance for coding agents.
+/CLAUDE.md
