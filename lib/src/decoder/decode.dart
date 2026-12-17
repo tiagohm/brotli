@@ -96,9 +96,32 @@ int _log2floor(int i) {
 /// only work on 32 bits. It's `false` on the Dart VM and on dart2wasm.
 const _isJsNumber = identical(0, 0.0);
 
+/// Whether copies within the ring buffer go 8 bytes at a time, through a
+/// `ByteData`: on the Dart VM, where its accessors compile to single loads
+/// and stores. On the web, they are slower than a loop over the bytes.
+const _hasWideCopies = bool.fromEnvironment('dart.library.io');
+
+/// Copies up to this length are done 8 bytes at a time, and longer ones with
+/// `setRange` when they don't overlap: it has a fixed cost, but moves long
+/// ranges much faster.
+const _maxWideCopyLength = 40;
+
+/// How many literals fit in half of the bit window: each takes 15 bits at
+/// most.
+const _literalsPerHalf = _halfBitness ~/ 16;
+
+/// For each distance below 8, its smallest multiple from 8 on: what is copied
+/// at such a distance repeats with that period too, once 8 bytes are copied.
+const _widePeriod = [0, 8, 8, 9, 8, 10, 12, 14];
+
 /// The bit reader uses a 64-bit accumulator where integers support it, and a
 /// 32-bit one on JavaScript.
 const _logBitness = _isJsNumber ? 5 : 6;
+
+/// Whether the halves of the bit window are read from the bytes of the input
+/// buffer in place: with 4 bytes each, on a little-endian host, they are
+/// those bytes. Otherwise they are converted when the buffer is filled.
+final _sharesInputBuffers = !_isJsNumber && Endian.host == Endian.little;
 const _bitness = 1 << _logBitness;
 const _capacity = 4096;
 // Don't bother to replenish the buffer while
@@ -357,25 +380,49 @@ void _inverseMoveToFrontTransform(Int8List v, int length) {
   }
 }
 
+/// Reads the [numSymbols] code lengths of a Huffman code into [codeLengths],
+/// and counts the codes of each length, but 0, in `State.lengthCounts`.
 void _readHuffmanCodeLengths(Int32List codeLengthCodeLengths, int numSymbols, Int32List codeLengths, State s) {
   var symbol = 0;
   var prevCodeLen = 8;
   var repeat = 0;
   var repeatCodeLen = 0;
   var space = 32768;
-  final table = Int32List(32 + 1);
+  // Its last element is the offset of the table: 0.
+  final table = s.codeLengthTable;
   final tableIdx = table.length - 1;
 
-  _buildHuffmanTable(table, tableIdx, 5, codeLengthCodeLengths, 18);
+  _buildHuffmanTable(s, table, tableIdx, 5, codeLengthCodeLengths, 18);
+
+  final count = s.lengthCounts..fillRange(0, 16, 0);
+  // The bit reader, in local variables.
+  final intBuffer = s.intBuffer;
+  var accumulator = s.accumulator;
+  var bitOffset = s.bitOffset;
+  var halfOffset = s.halfOffset;
+  var halfWaterline = s.halfWaterline;
 
   while (symbol < numSymbols && space > 0) {
-    _readMoreInput(s);
-    _fillBitWindow(s);
+    if (halfOffset > halfWaterline) {
+      // `_readMoreInput`, which leaves the bit window as it is.
+      s
+        ..accumulator = accumulator
+        ..bitOffset = bitOffset
+        ..halfOffset = halfOffset;
+      _doReadMoreInput(s);
+      halfOffset = s.halfOffset;
+      halfWaterline = s.halfWaterline;
+    }
 
-    final p = _peekBits(s) & 31;
+    if (bitOffset >= _halfBitness) {
+      accumulator = (intBuffer[halfOffset++] << _halfBitness) | (accumulator >>> _halfBitness);
+      bitOffset -= _halfBitness;
+    }
 
-    s.bitOffset += table[p] >> 16;
-    final codeLen = table[p] & 0xFFFF;
+    final entry = table[(accumulator >>> bitOffset) & 31];
+
+    bitOffset += entry >> 16;
+    final codeLen = entry & 0xFFFF;
 
     if (codeLen < 16) {
       repeat = 0;
@@ -385,6 +432,7 @@ void _readHuffmanCodeLengths(Int32List codeLengthCodeLengths, int numSymbols, In
       if (codeLen != 0) {
         prevCodeLen = codeLen;
         space -= 32768 >> codeLen;
+        count[codeLen]++;
       }
     } else {
       final extraBits = codeLen - 14;
@@ -406,24 +454,38 @@ void _readHuffmanCodeLengths(Int32List codeLengthCodeLengths, int numSymbols, In
         repeat <<= extraBits;
       }
 
-      _fillBitWindow(s);
+      if (bitOffset >= _halfBitness) {
+        accumulator = (intBuffer[halfOffset++] << _halfBitness) | (accumulator >>> _halfBitness);
+        bitOffset -= _halfBitness;
+      }
 
-      repeat += _readFewBits(s, extraBits) + 3;
+      repeat += ((accumulator >>> bitOffset) & ((1 << extraBits) - 1)) + 3;
+      bitOffset += extraBits;
+
       final repeatDelta = repeat - oldRepeat;
 
       if (symbol + repeatDelta > numSymbols) {
+        s
+          ..accumulator = accumulator
+          ..bitOffset = bitOffset
+          ..halfOffset = halfOffset;
         throw const BrotliException('Corrupted code length table');
       }
 
-      for (var i = 0; i < repeatDelta; i++) {
-        codeLengths[symbol++] = repeatCodeLen;
-      }
+      codeLengths.fillRange(symbol, symbol + repeatDelta, repeatCodeLen);
+      symbol += repeatDelta;
 
       if (repeatCodeLen != 0) {
         space -= repeatDelta << (15 - repeatCodeLen);
+        count[repeatCodeLen] += repeatDelta;
       }
     }
   }
+
+  s
+    ..accumulator = accumulator
+    ..bitOffset = bitOffset
+    ..halfOffset = halfOffset;
 
   if (space != 0) {
     throw const BrotliException('Unused Huffman space');
@@ -442,9 +504,28 @@ void _checkDupes(Int32List symbols, int length) {
   }
 }
 
+/// The buffer of `State.codeLengths`, with room for [size] code lengths.
+///
+/// The buffers of the Huffman code reader are kept in the state: a meta-block
+/// may have hundreds of codes.
+Int32List _codeLengthsBuffer(State s, int size) {
+  var buffer = s.codeLengths;
+
+  if (buffer.length < size) {
+    buffer = s.codeLengths = Int32List(size);
+  }
+
+  return buffer;
+}
+
 int _readSimpleHuffmanCode(int alphabetSizeMax, int alphabetSizeLimit, Int32List tableGroup, int tableIdx, State s) {
-  final codeLengths = Int32List(alphabetSizeLimit);
-  final symbols = Int32List(4);
+  // The symbols in the order of their codes: by length, then by value.
+  var symbols = s.sortedSymbols;
+
+  if (symbols.length < 4) {
+    symbols = s.sortedSymbols = Int32List(4);
+  }
+
   final maxBits = 1 + _log2floor(alphabetSizeMax - 1);
   final numSymbols = _readFewBits(s, 2) + 1;
 
@@ -468,41 +549,50 @@ int _readSimpleHuffmanCode(int alphabetSizeMax, int alphabetSizeLimit, Int32List
     histogramId += _readFewBits(s, 1);
   }
 
+  // The table is built from the symbols, which are 4 at most, instead of
+  // from the lengths of the codes of the whole alphabet.
+  final count = s.lengthCounts..fillRange(0, 16, 0);
+
   switch (histogramId) {
     case 1:
-      codeLengths[symbols[0]] = 1;
-      break;
+      count[1] = 1;
     case 2:
-      codeLengths[symbols[0]] = 1;
-      codeLengths[symbols[1]] = 1;
-      break;
+      count[1] = 2;
+      _sortSymbols(symbols, 0, 2);
     case 3:
-      codeLengths[symbols[0]] = 1;
-      codeLengths[symbols[1]] = 2;
-      codeLengths[symbols[2]] = 2;
-      break;
+      count[1] = 1;
+      count[2] = 2;
+      _sortSymbols(symbols, 1, 3);
     case 4:
-      codeLengths[symbols[0]] = 2;
-      codeLengths[symbols[1]] = 2;
-      codeLengths[symbols[2]] = 2;
-      codeLengths[symbols[3]] = 2;
-      break;
+      count[2] = 4;
+      _sortSymbols(symbols, 0, 4);
     case 5:
-      codeLengths[symbols[0]] = 1;
-      codeLengths[symbols[1]] = 2;
-      codeLengths[symbols[2]] = 3;
-      codeLengths[symbols[3]] = 3;
-      break;
-    default:
-      break;
+      count[1] = 1;
+      count[2] = 1;
+      count[3] = 2;
+      _sortSymbols(symbols, 2, 4);
   }
 
-  return _buildHuffmanTable(tableGroup, tableIdx, 8, codeLengths, alphabetSizeLimit);
+  return _fillHuffmanTable(s, tableGroup, tableGroup[tableIdx], 8, numSymbols);
+}
+
+/// Sorts `symbols[start:end]`, a few of them.
+void _sortSymbols(Int32List symbols, int start, int end) {
+  for (var i = start + 1; i < end; i++) {
+    final value = symbols[i];
+    var j = i;
+
+    for (; j > start && symbols[j - 1] > value; j--) {
+      symbols[j] = symbols[j - 1];
+    }
+
+    symbols[j] = value;
+  }
 }
 
 int _readComplexHuffmanCode(int alphabetSizeLimit, int skip, Int32List tableGroup, int tableIdx, State s) {
-  final codeLengths = Int32List(alphabetSizeLimit);
-  final codeLengthCodeLengths = Int32List(18);
+  final codeLengths = _codeLengthsBuffer(s, alphabetSizeLimit);
+  final codeLengthCodeLengths = s.codeLengthCodeLengths..fillRange(0, 18, 0);
   var space = 32;
   var numCodes = 0;
 
@@ -529,7 +619,7 @@ int _readComplexHuffmanCode(int alphabetSizeLimit, int skip, Int32List tableGrou
 
   _readHuffmanCodeLengths(codeLengthCodeLengths, alphabetSizeLimit, codeLengths, s);
 
-  return _buildHuffmanTable(tableGroup, tableIdx, 8, codeLengths, alphabetSizeLimit);
+  return _buildCountedHuffmanTable(s, tableGroup, tableIdx, 8, codeLengths, alphabetSizeLimit);
 }
 
 int _readHuffmanCode(int alphabetSizeMax, int alphabetSizeLimit, Int32List tableGroup, int tableIdx, State s) {
@@ -651,6 +741,7 @@ void _decodeLiteralBlockSwitch(State s) {
   final literalBlockType = s.rings[5];
   s.contextMapSlice = literalBlockType << 6;
   s.literalTreeIdx = s.contextMap[s.contextMapSlice] & 0xFF;
+  s.trivialLiteralContext = s.trivialLiteralContexts[literalBlockType];
   final contextMode = s.contextModes[literalBlockType];
   s.contextLookupOffset1 = contextMode << 9;
   s.contextLookupOffset2 = s.contextLookupOffset1 + 256;
@@ -668,10 +759,11 @@ void _decodeDistanceBlockSwitch(State s) {
 
 void _maybeReallocateRingBuffer(State s) {
   var newSize = s.maxRingBufferSize;
+  // A whole input rarely decompresses to less than its size: don't grow up
+  // to there in steps.
+  final minimalNewSize = max(s.expectedTotalSize, s.inputLength);
 
-  if (newSize > s.expectedTotalSize) {
-    final minimalNewSize = s.expectedTotalSize;
-
+  if (newSize > minimalNewSize) {
     while ((newSize >> 1) > minimalNewSize) {
       newSize >>= 1;
     }
@@ -685,14 +777,22 @@ void _maybeReallocateRingBuffer(State s) {
     return;
   }
 
+  if (s.ringBufferSize != 0 && s.inputEnd == 0) {
+    // More meta-blocks may come: grow by more than what this one needs, so
+    // that a stream of many small ones doesn't copy its output at each
+    // doubling.
+    newSize = max(newSize, min(s.ringBufferSize << 2, s.maxRingBufferSize));
+  }
+
   final ringBufferSizeWithSlack = newSize + 37;
   final newBuffer = Int8List(ringBufferSizeWithSlack);
 
   if (s.ringBuffer.isNotEmpty) {
-    newBuffer.setAll(0, s.ringBuffer.sublist(0, 0 + s.ringBufferSize));
+    newBuffer.setRange(0, s.ringBufferSize, s.ringBuffer);
   }
 
   s.ringBuffer = newBuffer;
+  s.ringBufferData = ByteData.sublistView(newBuffer);
   s.ringBufferSize = newSize;
 }
 
@@ -857,7 +957,8 @@ void _readMetablockHuffmanCodesAndContextMaps(State s) {
   s.distContextMapSlice = 0;
   s.contextLookupOffset1 = s.contextModes[0] * 512;
   s.contextLookupOffset2 = s.contextLookupOffset1 + 256;
-  s.literalTreeIdx = 0;
+  s.literalTreeIdx = s.contextMap[0] & 0xFF;
+  s.trivialLiteralContext = s.trivialLiteralContexts[0];
   s.commandTreeIdx = 0;
   s.rings[4] = 1;
   s.rings[5] = 0;
@@ -898,14 +999,25 @@ void _readContextMapsAndAllocateTreeGroups(State s) {
   s.contextMap = Int8List(s.numLiteralBlockTypes << 6);
 
   final numLiteralTrees = _decodeContextMap(s.numLiteralBlockTypes << 6, s.contextMap, s);
-  s.trivialLiteralContext = 1;
+  // As in the reference C decoder, the literals of a block type whose 64
+  // contexts share one tree are read without looking their context up. The
+  // Java decoder only does it when every block type has its own single tree.
+  final contextMap = s.contextMap;
+  final trivialLiteralContexts = Int8List(s.numLiteralBlockTypes);
 
-  for (var j = 0; j < s.numLiteralBlockTypes << 6; j++) {
-    if (s.contextMap[j] != j >> 6) {
-      s.trivialLiteralContext = 0;
-      break;
+  for (var i = 0; i < s.numLiteralBlockTypes; i++) {
+    final offset = i << 6;
+    final tree = contextMap[offset];
+    var j = 1;
+
+    while (j < 64 && contextMap[offset + j] == tree) {
+      j++;
     }
+
+    trivialLiteralContexts[i] = j == 64 ? 1 : 0;
   }
+
+  s.trivialLiteralContexts = trivialLiteralContexts;
 
   s.distContextMap = Int8List(s.numDistanceBlockTypes << 2);
   final numDistTrees = _decodeContextMap(s.numDistanceBlockTypes << 2, s.distContextMap, s);
@@ -980,19 +1092,20 @@ int _writeRingBuffer(State s) {
   final toWrite = min(s.outputLength - s.outputUsed, s.ringBufferBytesReady - s.ringBufferBytesWritten);
 
   if (toWrite != 0) {
-    s.output.setAll(
-      s.outputOffset + s.outputUsed,
-      s.ringBuffer.sublist(s.ringBufferBytesWritten, s.ringBufferBytesWritten + toWrite),
-    );
+    final start = s.outputOffset + s.outputUsed;
+
+    s.output.setRange(start, start + toWrite, s.ringBuffer, s.ringBufferBytesWritten);
     s.outputUsed += toWrite;
     s.ringBufferBytesWritten += toWrite;
   }
 
   if (s.outputUsed < s.outputLength) {
     return 1;
-  } else {
-    return 0;
   }
+
+  // The chunk is full. An empty one (see `StreamDecoder._nextChunk`) is only
+  // replaced once there is output for the next one.
+  return s.outputLength == 0 && s.ringBufferBytesWritten == s.ringBufferBytesReady ? 1 : 0;
 }
 
 /// A group of [n] Huffman trees: their offsets, then their tables.
@@ -1035,6 +1148,473 @@ int _calculateFence(State s) {
   }
 
   return result;
+}
+
+/// Decodes commands with the bit reader and the state of the hot loop in
+/// local variables, which the compiler keeps in registers.
+///
+/// It runs the `_mainLoop`, `_insertLoop`, `_readDistance` and `_copyLoop`
+/// states of [_decompress], from one of the first two, while the bit reader
+/// holds all the input that they can read: `halfOffset <= halfWaterline` where
+/// those states have their checkpoints. Then nothing has to be verified nor
+/// saved, since at least `_safeguard` bytes of input are left at each of them,
+/// more than what is read until the next one.
+///
+/// It returns with everything back in [s], in the state from which
+/// [_decompress] must go on: the one whose checkpoint found too little input,
+/// or one that this function leaves to it (a write of the ring buffer, a copy
+/// that wraps around it, or a reference to a dictionary).
+void _processCommands(State s, int fence) {
+  final ringBuffer = s.ringBuffer;
+  final ringBufferData = s.ringBufferData;
+  final ringBufferMask = s.ringBufferSize - 1;
+  final intBuffer = s.intBuffer;
+  final halfWaterline = s.halfWaterline;
+  final cmdLookup = commandLookup;
+  final lookup = contextLookup;
+  final rings = s.rings;
+  final literalTreeGroup = s.literalTreeGroup;
+  final commandTreeGroup = s.commandTreeGroup;
+  final distanceTreeGroup = s.distanceTreeGroup;
+  final contextMap = s.contextMap;
+  final distContextMap = s.distContextMap;
+  final distExtraBits = s.distExtraBits;
+  final distOffset = s.distOffset;
+  final distancePostfixBits = s.distancePostfixBits;
+  final maxBackwardDistance = s.maxBackwardDistance;
+
+  var accumulator = s.accumulator;
+  var bitOffset = s.bitOffset;
+  var halfOffset = s.halfOffset;
+  var pos = s.pos;
+  var metaBlockLength = s.metaBlockLength;
+  var commandBlockLength = s.commandBlockLength;
+  var literalBlockLength = s.literalBlockLength;
+  var distanceBlockLength = s.distanceBlockLength;
+  final commandTreeIdx = s.commandTreeIdx;
+  final literalTreeIdx = s.literalTreeIdx;
+  final trivialLiteralContext = s.trivialLiteralContext != 0;
+  final contextMapSlice = s.contextMapSlice;
+  final contextLookupOffset1 = s.contextLookupOffset1;
+  final contextLookupOffset2 = s.contextLookupOffset2;
+  final distContextMapSlice = s.distContextMapSlice;
+  var distRbIdx = s.distRbIdx;
+  var maxDistance = s.maxDistance;
+  var insertLength = s.insertLength;
+  var copyLength = s.copyLength;
+  var distanceCode = s.distanceCode;
+  var distance = s.distance;
+  var j = s.j;
+  var state = s.runningState;
+  var nextState = s.nextRunningState;
+
+  outer:
+  while (true) {
+    if (state == _mainLoop) {
+      if (metaBlockLength <= 0) {
+        state = _blockStart;
+        break;
+      }
+
+      if (halfOffset > halfWaterline || commandBlockLength == 0) {
+        break;
+      }
+
+      commandBlockLength--;
+
+      if (bitOffset >= _halfBitness) {
+        accumulator = (intBuffer[halfOffset++] << _halfBitness) | (accumulator >>> _halfBitness);
+        bitOffset -= _halfBitness;
+      }
+
+      // `_readSymbol`.
+      var val = accumulator >>> bitOffset;
+      final offset = commandTreeGroup[commandTreeIdx] + (val & 0xFF);
+      var entry = commandTreeGroup[offset];
+      final bits = entry >> 16;
+      var cmdCode = entry & 0xFFFF;
+
+      if (bits <= 8) {
+        bitOffset += bits;
+      } else {
+        entry = commandTreeGroup[offset + cmdCode + ((val & ((1 << bits) - 1)) >>> 8)];
+        bitOffset += (entry >> 16) + 8;
+        cmdCode = entry & 0xFFFF;
+      }
+
+      cmdCode <<= 2;
+
+      final insertAndCopyExtraBits = cmdLookup[cmdCode];
+
+      insertLength = cmdLookup[cmdCode + 1];
+      copyLength = cmdLookup[cmdCode + 2];
+      distanceCode = cmdLookup[cmdCode + 3];
+
+      if (insertAndCopyExtraBits != 0) {
+        final insertLengthExtraBits = insertAndCopyExtraBits & 0xFF;
+        final copyLengthExtraBits = insertAndCopyExtraBits >> 8;
+
+        if (insertLengthExtraBits + copyLengthExtraBits <= _halfBitness) {
+          // Both fit in what one refill leaves in the bit window.
+          if (bitOffset >= _halfBitness) {
+            accumulator = (intBuffer[halfOffset++] << _halfBitness) | (accumulator >>> _halfBitness);
+            bitOffset -= _halfBitness;
+          }
+
+          val = accumulator >>> bitOffset;
+          insertLength += val & ((1 << insertLengthExtraBits) - 1);
+          copyLength += (val >>> insertLengthExtraBits) & ((1 << copyLengthExtraBits) - 1);
+          bitOffset += insertLengthExtraBits + copyLengthExtraBits;
+        } else if (_halfBitness >= 24) {
+          // Each of them fits in what a refill leaves.
+          if (bitOffset >= _halfBitness) {
+            accumulator = (intBuffer[halfOffset++] << _halfBitness) | (accumulator >>> _halfBitness);
+            bitOffset -= _halfBitness;
+          }
+
+          insertLength += (accumulator >>> bitOffset) & ((1 << insertLengthExtraBits) - 1);
+          bitOffset += insertLengthExtraBits;
+
+          if (bitOffset >= _halfBitness) {
+            accumulator = (intBuffer[halfOffset++] << _halfBitness) | (accumulator >>> _halfBitness);
+            bitOffset -= _halfBitness;
+          }
+
+          copyLength += (accumulator >>> bitOffset) & ((1 << copyLengthExtraBits) - 1);
+          bitOffset += copyLengthExtraBits;
+        } else {
+          s
+            ..accumulator = accumulator
+            ..bitOffset = bitOffset
+            ..halfOffset = halfOffset;
+          _fillBitWindow(s);
+          insertLength += _readBits(s, insertLengthExtraBits);
+          _fillBitWindow(s);
+          copyLength += _readBits(s, copyLengthExtraBits);
+          accumulator = s.accumulator;
+          bitOffset = s.bitOffset;
+          halfOffset = s.halfOffset;
+        }
+      }
+
+      // Like the reference C decoder, reject the command before decoding up
+      // to 16 MiB of literals that would not fit in the meta-block (the Java
+      // decoder decodes and outputs them, and fails afterwards).
+      if (insertLength > metaBlockLength) {
+        s
+          ..accumulator = accumulator
+          ..bitOffset = bitOffset
+          ..halfOffset = halfOffset;
+        throw const BrotliException('Invalid metablock length');
+      }
+
+      j = 0;
+      state = _insertLoop;
+    }
+
+    // `_insertLoop`.
+    if (j < insertLength) {
+      if (trivialLiteralContext) {
+        final tableOffset = literalTreeGroup[literalTreeIdx];
+
+        do {
+          if (halfOffset > halfWaterline || literalBlockLength == 0) {
+            break outer;
+          }
+
+          // The literals that can be read before any of these checks is due
+          // again: each one takes at most 15 bits, so `_literalsPerHalf` of
+          // them fit in what a refill of the bit window adds, and 2 refills
+          // may be due before the first one.
+          var count = insertLength - j;
+
+          if (count > literalBlockLength) {
+            count = literalBlockLength;
+          }
+
+          if (count > fence - pos) {
+            count = fence - pos;
+          }
+
+          final halves = halfWaterline - halfOffset - 2;
+
+          if (count > halves * _literalsPerHalf) {
+            count = halves > 0 ? halves * _literalsPerHalf : 1;
+          }
+
+          literalBlockLength -= count;
+          j += count;
+
+          for (final end = pos + count; pos < end;) {
+            if (bitOffset >= _halfBitness) {
+              accumulator = (intBuffer[halfOffset++] << _halfBitness) | (accumulator >>> _halfBitness);
+              bitOffset -= _halfBitness;
+            }
+
+            final val = accumulator >>> bitOffset;
+            final offset = tableOffset + (val & 0xFF);
+            var entry = literalTreeGroup[offset];
+            final bits = entry >> 16;
+
+            if (bits <= 8) {
+              bitOffset += bits;
+            } else {
+              entry = literalTreeGroup[offset + (entry & 0xFFFF) + ((val & ((1 << bits) - 1)) >>> 8)];
+              bitOffset += (entry >> 16) + 8;
+            }
+
+            ringBuffer[pos++] = entry;
+          }
+
+          if (pos >= fence) {
+            nextState = _insertLoop;
+            state = _initWrite;
+            break outer;
+          }
+        } while (j < insertLength);
+      } else {
+        var prevByte1 = ringBuffer[(pos - 1) & ringBufferMask] & 0xFF;
+        var prevByte2 = ringBuffer[(pos - 2) & ringBufferMask] & 0xFF;
+
+        do {
+          if (halfOffset > halfWaterline || literalBlockLength == 0) {
+            break outer;
+          }
+
+          literalBlockLength--;
+
+          final literalContext = lookup[contextLookupOffset1 + prevByte1] | lookup[contextLookupOffset2 + prevByte2];
+          final treeIdx = contextMap[contextMapSlice + literalContext] & 0xFF;
+
+          if (bitOffset >= _halfBitness) {
+            accumulator = (intBuffer[halfOffset++] << _halfBitness) | (accumulator >>> _halfBitness);
+            bitOffset -= _halfBitness;
+          }
+
+          final val = accumulator >>> bitOffset;
+          final offset = literalTreeGroup[treeIdx] + (val & 0xFF);
+          var entry = literalTreeGroup[offset];
+          final bits = entry >> 16;
+
+          if (bits <= 8) {
+            bitOffset += bits;
+          } else {
+            entry = literalTreeGroup[offset + (entry & 0xFFFF) + ((val & ((1 << bits) - 1)) >>> 8)];
+            bitOffset += (entry >> 16) + 8;
+          }
+
+          prevByte2 = prevByte1;
+          prevByte1 = entry & 0xFF;
+          ringBuffer[pos++] = prevByte1;
+          j++;
+
+          if (pos >= fence) {
+            nextState = _insertLoop;
+            state = _initWrite;
+            break outer;
+          }
+        } while (j < insertLength);
+      }
+    }
+
+    metaBlockLength -= insertLength;
+
+    if (metaBlockLength <= 0) {
+      state = _mainLoop;
+      continue;
+    }
+
+    // `_readDistance`.
+    var distanceSymbol = distanceCode;
+
+    if (distanceCode < 0) {
+      distance = rings[distRbIdx];
+    } else {
+      if (halfOffset > halfWaterline || distanceBlockLength == 0) {
+        state = _readDistance;
+        break;
+      }
+
+      distanceBlockLength--;
+
+      if (bitOffset >= _halfBitness) {
+        accumulator = (intBuffer[halfOffset++] << _halfBitness) | (accumulator >>> _halfBitness);
+        bitOffset -= _halfBitness;
+      }
+
+      final val = accumulator >>> bitOffset;
+      final offset = distanceTreeGroup[distContextMap[distContextMapSlice + distanceCode] & 0xFF] + (val & 0xFF);
+      var entry = distanceTreeGroup[offset];
+      final bits = entry >> 16;
+
+      if (bits <= 8) {
+        bitOffset += bits;
+      } else {
+        entry = distanceTreeGroup[offset + (entry & 0xFFFF) + ((val & ((1 << bits) - 1)) >>> 8)];
+        bitOffset += (entry >> 16) + 8;
+      }
+
+      distanceSymbol = entry & 0xFFFF;
+
+      if (distanceSymbol < 16) {
+        distance =
+            rings[(distRbIdx + _distanceShortCodeIndexOffset[distanceSymbol]) & 0x3] +
+            _distanceShortCodeValueOffset[distanceSymbol];
+
+        // A distance must be positive (RFC 7932, section 4), as in the
+        // reference C decoder.
+        if (distance <= 0) {
+          s
+            ..accumulator = accumulator
+            ..bitOffset = bitOffset
+            ..halfOffset = halfOffset;
+          throw const BrotliException('Invalid distance');
+        }
+      } else {
+        final extraBits = distExtraBits[distanceSymbol];
+
+        if (_halfBitness >= 24 || extraBits <= _halfBitness) {
+          // They fit in what a refill leaves.
+          if (bitOffset + extraBits > _bitness) {
+            accumulator = (intBuffer[halfOffset++] << _halfBitness) | (accumulator >>> _halfBitness);
+            bitOffset -= _halfBitness;
+          }
+
+          distance =
+              distOffset[distanceSymbol] +
+              (((accumulator >>> bitOffset) & ((1 << extraBits) - 1)) << distancePostfixBits);
+          bitOffset += extraBits;
+        } else {
+          s
+            ..accumulator = accumulator
+            ..bitOffset = bitOffset
+            ..halfOffset = halfOffset;
+          _fillBitWindow(s);
+          distance = distOffset[distanceSymbol] + (_readBits(s, extraBits) << distancePostfixBits);
+          accumulator = s.accumulator;
+          bitOffset = s.bitOffset;
+          halfOffset = s.halfOffset;
+        }
+      }
+    }
+
+    if (maxDistance != maxBackwardDistance && pos < maxBackwardDistance) {
+      maxDistance = pos;
+    } else {
+      maxDistance = maxBackwardDistance;
+    }
+
+    if (distance > maxDistance) {
+      // See `_readDistance` in `_decompress`.
+      if (distanceSymbol > 0 && distance - maxDistance - 1 < s.cdTotalSize) {
+        distRbIdx = (distRbIdx + 1) & 0x3;
+        rings[distRbIdx] = distance;
+      }
+
+      state = _useDictionary;
+      break;
+    }
+
+    if (distanceSymbol > 0) {
+      distRbIdx = (distRbIdx + 1) & 0x3;
+      rings[distRbIdx] = distance;
+    }
+
+    if (copyLength > metaBlockLength) {
+      s
+        ..accumulator = accumulator
+        ..bitOffset = bitOffset
+        ..halfOffset = halfOffset;
+      throw const BrotliException('Invalid backward reference');
+    }
+
+    // `_copyLoop`.
+    var src = (pos - distance) & ringBufferMask;
+    final srcEnd = src + copyLength;
+    final dstEnd = pos + copyLength;
+
+    if (srcEnd >= ringBufferMask || dstEnd >= ringBufferMask) {
+      j = 0;
+      state = _copyLoop;
+      break;
+    }
+
+    // Each loop may copy a few bytes more than asked, which the slack of the
+    // ring buffer has room for. They land where the next bytes are written,
+    // which no distance reaches.
+    if (_hasWideCopies) {
+      var dst = pos;
+
+      if (distance < 8) {
+        if (copyLength <= 8 || src > pos) {
+          for (var k = 0; k < copyLength; k += 4) {
+            ringBuffer[dst++] = ringBuffer[src++];
+            ringBuffer[dst++] = ringBuffer[src++];
+            ringBuffer[dst++] = ringBuffer[src++];
+            ringBuffer[dst++] = ringBuffer[src++];
+          }
+
+          dst = dstEnd;
+        } else {
+          for (var k = 0; k < 8; k++) {
+            ringBuffer[dst++] = ringBuffer[src++];
+          }
+
+          src = dst - _widePeriod[distance];
+        }
+      } else if (copyLength > _maxWideCopyLength && (srcEnd <= pos || dstEnd <= src)) {
+        ringBuffer.setRange(pos, dstEnd, ringBuffer, src);
+        dst = dstEnd;
+      }
+
+      if (dst < dstEnd) {
+        // Most copies are short: 16 bytes at once, then the rest.
+        ringBufferData.setUint64(dst, ringBufferData.getUint64(src, Endian.little), Endian.little);
+        ringBufferData.setUint64(dst + 8, ringBufferData.getUint64(src + 8, Endian.little), Endian.little);
+
+        dst += 16;
+        src += 16;
+
+        for (; dst < dstEnd; dst += 8, src += 8) {
+          ringBufferData.setUint64(dst, ringBufferData.getUint64(src, Endian.little), Endian.little);
+        }
+      }
+    } else if (copyLength < 12 || (srcEnd > pos && dstEnd > src)) {
+      var dst = pos;
+
+      for (var k = 0; k < copyLength; k += 4) {
+        ringBuffer[dst++] = ringBuffer[src++];
+        ringBuffer[dst++] = ringBuffer[src++];
+        ringBuffer[dst++] = ringBuffer[src++];
+        ringBuffer[dst++] = ringBuffer[src++];
+      }
+    } else {
+      ringBuffer.setRange(pos, dstEnd, ringBuffer, src);
+    }
+
+    metaBlockLength -= copyLength;
+    pos = dstEnd;
+    state = _mainLoop;
+  }
+
+  s
+    ..accumulator = accumulator
+    ..bitOffset = bitOffset
+    ..halfOffset = halfOffset
+    ..pos = pos
+    ..metaBlockLength = metaBlockLength
+    ..commandBlockLength = commandBlockLength
+    ..literalBlockLength = literalBlockLength
+    ..distanceBlockLength = distanceBlockLength
+    ..distRbIdx = distRbIdx
+    ..maxDistance = maxDistance
+    ..insertLength = insertLength
+    ..copyLength = copyLength
+    ..distanceCode = distanceCode
+    ..distance = distance
+    ..j = j
+    ..runningState = state
+    ..nextRunningState = nextState;
 }
 
 void _decompress(State s) {
@@ -1083,6 +1663,13 @@ void _decompress(State s) {
         s.runningState = _mainLoop;
         continue;
       case _mainLoop:
+        if (s.halfOffset <= s.halfWaterline && s.commandBlockLength != 0) {
+          _processCommands(s, fence);
+          continue;
+        }
+
+        // Too little input is left in the bit reader to decode a command
+        // without checking: this one is decoded step by step, from here on.
         if (s.metaBlockLength <= 0) {
           s.runningState = _blockStart;
           continue;
@@ -1127,12 +1714,37 @@ void _decompress(State s) {
 
         continue;
       case _insertLoop:
+        if (s.j < s.insertLength) {
+          if (s.halfOffset <= s.halfWaterline && s.literalBlockLength != 0) {
+            _processCommands(s, fence);
+            continue;
+          }
+
+          _checkpoint(s);
+
+          if (s.literalBlockLength == 0) {
+            _decodeLiteralBlockSwitch(s);
+          }
+
+          if (s.halfOffset <= s.halfWaterline) {
+            continue;
+          }
+        } else if (s.halfOffset <= s.halfWaterline && (s.distanceCode < 0 || s.distanceBlockLength != 0)) {
+          _processCommands(s, fence);
+          continue;
+        }
+
         if (s.trivialLiteralContext != 0) {
           while (s.j < s.insertLength) {
             _checkpoint(s);
 
             if (s.literalBlockLength == 0) {
               _decodeLiteralBlockSwitch(s);
+
+              if (s.trivialLiteralContext == 0) {
+                // The literals of the new block are read by the other loop.
+                break;
+              }
             }
 
             s.literalBlockLength--;
@@ -1160,6 +1772,10 @@ void _decompress(State s) {
 
             if (s.literalBlockLength == 0) {
               _decodeLiteralBlockSwitch(s);
+
+              if (s.trivialLiteralContext != 0) {
+                break;
+              }
             }
 
             final literalContext =
@@ -1185,7 +1801,7 @@ void _decompress(State s) {
           }
         }
 
-        if (s.runningState != _insertLoop) {
+        if (s.runningState != _insertLoop || s.j < s.insertLength) {
           continue;
         }
 
@@ -1646,15 +2262,44 @@ int _nextTableBitSize(Int32List count, int len, int rootBits) {
   return len - rootBits;
 }
 
-int _buildHuffmanTable(Int32List tableGroup, int tableIdx, int rootBits, Int32List codeLengths, int codeLengthsSize) {
-  final tableOffset = tableGroup[tableIdx];
-  final sorted = Int32List(codeLengthsSize);
-  final count = Int32List(16);
-  final offset = Int32List(16);
+/// Builds the lookup table of the Huffman code with the given [codeLengths]
+/// at the offset `tableGroup[tableIdx]`, and returns its size.
+int _buildHuffmanTable(
+  State s,
+  Int32List tableGroup,
+  int tableIdx,
+  int rootBits,
+  Int32List codeLengths,
+  int codeLengthsSize,
+) {
+  final count = s.lengthCounts..fillRange(0, 16, 0);
 
   for (var symbol = 0; symbol < codeLengthsSize; symbol++) {
     count[codeLengths[symbol]]++;
   }
+
+  return _buildCountedHuffmanTable(s, tableGroup, tableIdx, rootBits, codeLengths, codeLengthsSize);
+}
+
+/// [_buildHuffmanTable], with the number of codes of each length, but 0,
+/// already in `State.lengthCounts`.
+int _buildCountedHuffmanTable(
+  State s,
+  Int32List tableGroup,
+  int tableIdx,
+  int rootBits,
+  Int32List codeLengths,
+  int codeLengthsSize,
+) {
+  var sorted = s.sortedSymbols;
+
+  if (sorted.length < codeLengthsSize) {
+    sorted = s.sortedSymbols = Int32List(codeLengthsSize);
+  }
+
+  final count = s.lengthCounts;
+  // Every offset that is read is written first.
+  final offset = s.lengthOffsets;
 
   offset[1] = 0;
 
@@ -1663,19 +2308,31 @@ int _buildHuffmanTable(Int32List tableGroup, int tableIdx, int rootBits, Int32Li
   }
 
   for (var symbol = 0; symbol < codeLengthsSize; symbol++) {
-    if (codeLengths[symbol] != 0) {
-      sorted[offset[codeLengths[symbol]]++] = symbol;
+    final len = codeLengths[symbol];
+
+    if (len != 0) {
+      sorted[offset[len]++] = symbol;
     }
   }
 
+  return _fillHuffmanTable(s, tableGroup, tableGroup[tableIdx], rootBits, offset[15]);
+}
+
+/// Fills the lookup table of a Huffman code at [tableOffset], and returns its
+/// size.
+///
+/// The [symbolCount] symbols of the code are in `State.sortedSymbols`, in the
+/// order of their codes (by length, then by value), and the number of codes
+/// of each length is in `State.lengthCounts`.
+int _fillHuffmanTable(State s, Int32List tableGroup, int tableOffset, int rootBits, int symbolCount) {
+  final sorted = s.sortedSymbols;
+  final count = s.lengthCounts;
   var tableBits = rootBits;
   var tableSize = 1 << tableBits;
   var totalSize = tableSize;
 
-  if (offset[15] == 1) {
-    for (var key = 0; key < totalSize; key++) {
-      tableGroup[tableOffset + key] = sorted[0];
-    }
+  if (symbolCount == 1) {
+    tableGroup.fillRange(tableOffset, tableOffset + totalSize, sorted[0]);
     return totalSize;
   }
 
@@ -1683,8 +2340,13 @@ int _buildHuffmanTable(Int32List tableGroup, int tableIdx, int rootBits, Int32Li
   var symbol = 0;
 
   for (var len = 1, step = 2; len <= rootBits; len++, step <<= 1) {
-    for (; count[len] > 0; count[len]--) {
-      _replicateValue(tableGroup, tableOffset + key, step, tableSize, len << 16 | sorted[symbol++]);
+    for (var n = count[len]; n > 0; n--) {
+      final item = len << 16 | sorted[symbol++];
+
+      for (var index = tableOffset + key; index < tableOffset + tableSize; index += step) {
+        tableGroup[index] = item;
+      }
+
       key = _getNextKey(key, len);
     }
   }
@@ -1715,6 +2377,7 @@ int _buildHuffmanTable(Int32List tableGroup, int tableIdx, int rootBits, Int32Li
       key = _getNextKey(key, len);
     }
   }
+
   return totalSize;
 }
 
@@ -1886,6 +2549,7 @@ void _saveSnapshot(State s) {
   snapshot[25] = s.headerStep;
   snapshot[26] = s.treeIndex;
   snapshot.setRange(27, 37, s.rings);
+  snapshot[37] = s.trivialLiteralContext;
 }
 
 void _restoreSnapshot(State s) {
@@ -1919,6 +2583,7 @@ void _restoreSnapshot(State s) {
   s.headerStep = snapshot[25];
   s.treeIndex = snapshot[26];
   s.rings.setRange(0, 10, snapshot, 27);
+  s.trivialLiteralContext = snapshot[37];
 
   _seek(s, s.snapshotBits);
 }
@@ -1990,7 +2655,7 @@ int _readManyBits(State s, int n) {
 void _initBitReader(State s) {
   s.byteBuffer = Int8List(_bufferSize);
   s.accumulator = 0;
-  s.intBuffer = Int32List(_halfBufferSize);
+  s.intBuffer = _sharesInputBuffers ? Int32List.sublistView(s.byteBuffer) : Int32List(_halfBufferSize);
   s.bitOffset = _bitness;
   s.halfOffset = _halvesCapacity;
   s.endOfStreamReached = 0;
@@ -2095,6 +2760,10 @@ void _copyBytes(State s, Int8List data, int offset, int length) {
 }
 
 void _bytesToNibbles(State s, int byteLen) {
+  if (_sharesInputBuffers) {
+    return;
+  }
+
   final byteBuffer = s.byteBuffer;
   final halfLen = byteLen >> _logHalfSize;
   final intBuffer = s.intBuffer;
@@ -2156,11 +2825,14 @@ final class StreamDecoder {
   StreamDecoder._(
     this._input,
     this._onChunk, {
+    bool wholeOutput = false,
+    int inputLength = 0,
     required List<int> compoundDictionary,
     required bool largeWindow,
     required int? maxOutputLength,
     required void Function(Uint8List metadata, int position)? onMetadata,
-  }) : _onMetadata = onMetadata {
+  }) : _onMetadata = onMetadata,
+       _wholeOutput = wholeOutput {
     if (compoundDictionary.isNotEmpty) {
       _attachDictionaryChunk(_s, compoundDictionary);
     }
@@ -2180,6 +2852,7 @@ final class StreamDecoder {
       _s.keepsMetadata = 1;
     }
 
+    _s.inputLength = inputLength;
     _initState(_s, _input);
   }
 
@@ -2187,6 +2860,11 @@ final class StreamDecoder {
   final InputStream _input;
   final void Function(Uint8List chunk) _onChunk;
   final void Function(Uint8List metadata, int position)? _onMetadata;
+
+  /// Whether each chunk takes everything that the ring buffer holds, instead
+  /// of 16 KiB: for a whole input, whose output is only handed over at the
+  /// end.
+  final bool _wholeOutput;
   var _chunk = Uint8List(0);
   var _emitted = 0;
 
@@ -2351,7 +3029,9 @@ final class StreamDecoder {
   }
 
   void _nextChunk() {
-    _chunk = Uint8List(_outputChunkSize);
+    // For a whole input, the first chunk is empty: the decoder comes back
+    // with the size to allocate once it has output to write.
+    _chunk = Uint8List(_wholeOutput ? _s.ringBufferBytesReady - _s.ringBufferBytesWritten : _outputChunkSize);
     _emitted = 0;
     _s
       ..output = _chunk
@@ -2387,6 +3067,8 @@ Uint8List decodeBytes(
   StreamDecoder._(
     InputStream(data),
     builder.add,
+    wholeOutput: true,
+    inputLength: data.length,
     compoundDictionary: compoundDictionary,
     largeWindow: largeWindow,
     maxOutputLength: maxOutputLength,

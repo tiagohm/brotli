@@ -49,6 +49,13 @@
   `close`, and adding to it from the sink that receives its output throws a
   `StateError`. Output also comes in more, smaller chunks: whatever can be
   decoded from each chunk of input.
+- Decoding is faster: by about half for text, and more than twice as fast for
+  data that is mostly literals, as measured on the Dart VM (AOT). Commands are
+  decoded by a loop that keeps the bit reader in local variables, copies
+  within the window go 8 bytes at a time, the literals of a block type with a
+  single Huffman code skip the context lookup (as in the reference C decoder),
+  and the Huffman codes of a meta-block are read without allocating. Small
+  inputs gain the most from the last one.
 
 ### Fixes
 
