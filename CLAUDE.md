@@ -46,13 +46,14 @@ Everything in `src/decoder/` and `src/encoder/` is internal; those files opt out
 ### Decoder: a port of the reference Java decoder
 
 - **State machine.** `src/decoder/decode.dart` runs over `State.runningState`, whose states are those of the Java decoder plus `_metadataDone`. `State` uses concrete typed-data fields on purpose, so element accesses stay monomorphic in the hot loop.
-- **Java vs C.** Where Java and the C decoder disagree, the code follows C and a comment says so. Examples: bytes after the end of the stream are ignored, `ISUNCOMPRESSED` isn't read after a metadata length, and a distance of 0 is rejected.
+- **Fast path.** `_processCommands` runs the main loop, insert loop, distance and copy states with the bit reader and the hot state in local variables, while the bit reader holds all the input that they can read before their next checkpoint (`halfOffset <= halfWaterline`). The cases of `_decompress` for those states take over elsewhere: low input, block switches, dictionary references, copies that wrap around the ring buffer. A change to one must be made in the other.
+- **Java vs C.** Where Java and the C decoder disagree, the code follows C and a comment says so. Examples: bytes after the end of the stream are ignored, `ISUNCOMPRESSED` isn't read after a metadata length, a distance of 0 is rejected, and the literals of a block type with a single Huffman code skip the context lookup.
 - **Bit reader.** The bit window is 64 bits on the VM and dart2wasm, and 32 bits on dart2js, chosen by `_isJsNumber = identical(0, 0.0)`.
 - **One decoder for both inputs.** `StreamDecoder` decodes a whole input (`decodeBytes`, behind `convert`) and chunks added over time (the chunked conversion sink).
 - **Streaming with partial input.** When the input received so far is incomplete, the decoder runs in "careful" mode. It may read past the received input. `_verify` then detects it, restores the last snapshot (`_saveCheckpoint` / `_restoreSnapshot`, fields copied into `State.snapshot`) and throws `_NeedsMoreInput` until more input arrives.
 - **End of the input.** The same verifications reject a truncated stream. Once a closed input is read to its end, `_verify` throws "Truncated input" if the decoder read past it, and `_decode` turns any other error found past it into that one. The Java decoder goes on with what its buffer holds after the input.
 - **New decoder state** must be in the snapshot or safe to replay from a checkpoint. Anything visible to callers (output, callbacks, limit checks) happens only after `_verify` has passed.
-- **Output** goes out in chunks of at most 16 KiB that are never written again.
+- **Output** goes out in chunks of at most 16 KiB that are never written again. For a whole input (`decodeBytes`), each chunk takes all that the ring buffer holds instead.
 - **`maxDecodedLength`** is checked against the length each meta-block declares in its header, before its data is decoded.
 
 ### Encoder: a port of libbrotlienc 1.2.0, byte for byte
@@ -71,6 +72,7 @@ Everything in `src/decoder/` and `src/encoder/` is internal; those files opt out
   - Qualities 10 and 11: `buildMetaBlock` and `block_splitter.dart`.
 - **Compound dictionary.** `compound_dictionary.dart` ports the raw dictionary (`BROTLI_SHARED_DICTIONARY_RAW`, one chunk, as the public API of the decoder takes). From quality 2, static dictionary distances are shifted by its size (`gap`). Qualities 5 to 9 look it up after the hasher in `createBackwardReferences`, and 10 and 11 merge its matches with those of H10 in `zopfli.dart`. Qualities 0 and 1 ignore it.
 - **Output.** `bit_stream.dart` and `entropy_encode.dart` write the bits through `BitWriter`.
+- **Wide loads.** On the VM (`hasWideLoads` in `hash.dart`), hashes, match lengths and `BitWriter` read and write 8 bytes at once through a `ByteData` view of the data (`wideView`, `matchLengthWithin`). They read up to 8 bytes from a position, where C does too: only where the margins of the encoders leave room.
 - **`BrotliEncoderSink` buffering.** At qualities 0 and 1, the sink buffers input into blocks of `1 << windowBits`, so the output doesn't depend on how the input is split. From quality 2, the ring buffer takes care of that.
 - **`convert`** (`encodeBytes`) behaves like `BrotliEncoderCompress`: an empty input becomes `[6]`, and an output larger than `maxCompressedSize` is replaced by a stored stream.
 
@@ -81,6 +83,11 @@ Everything in `src/decoder/` and `src/encoder/` is internal; those files opt out
   - No shifts or masks beyond 32 bits, and no products beyond 2^53.
   - Follow the existing patterns: `BitWriter` writes at most 24 bits at once, `hash.dart` has branches for JS, and bit positions are computed with multiplications instead of shifts.
   - Test scripts too: their arithmetic must give the same results on the VM and in JS.
+  - What only the VM does fast is behind a constant (`hasWideLoads` in the encoder, `_hasWideCopies` and `_sharesInputBuffers` in the decoder): 64-bit `ByteData` accessors, which dart2js doesn't have, and `Float32x4`. Each of those paths keeps the one for the web next to it, with the same result.
+- **Performance.**
+  - Each access to a typed list costs about as much as a few arithmetic operations: hot loops keep their state in local variables, read several bytes per access, and take what doesn't change out of the loop.
+  - Hot code takes `Uint8List`, `Uint16List`, etc., not `List<int>`: with lists of several types, each access is a virtual call.
+  - Measure in AOT mode (`dart compile exe`), with the benchmarks: the JIT and `dart run` give other numbers, and many changes that should help don't.
 - **Tests run on the VM and in browsers.**
   - Assets are read with `loadAssets` (`test/support/assets.dart`, through a hybrid VM isolate), never with `dart:io`.
   - Cases too slow for the web are reduced or skipped with `_isWeb`.

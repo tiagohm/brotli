@@ -33,6 +33,10 @@ const _metadataDone = 16;
 /// The size of the buffer for the content of a metadata block, at first.
 const _initialMetadataCapacity = 1024;
 
+/// The largest size to which the ring buffer grows ahead of what a meta-block
+/// needs (see `_maybeReallocateRingBuffer`): a window of 24 bits.
+const _maxBoostedRingBufferSize = 1 << 24;
+
 const _maxHuffmanTableSize = [
   256, 402, 436, 468, 500, 534, 566, 598, //
   630, 662, 694, 726, 758, 790, 822, 854, //
@@ -780,8 +784,14 @@ void _maybeReallocateRingBuffer(State s) {
   if (s.ringBufferSize != 0 && s.inputEnd == 0) {
     // More meta-blocks may come: grow by more than what this one needs, so
     // that a stream of many small ones doesn't copy its output at each
-    // doubling.
-    newSize = max(newSize, min(s.ringBufferSize << 2, s.maxRingBufferSize));
+    // doubling. Only up to the largest window of a standard stream: beyond
+    // it, with a large window, that would be hundreds of megabytes more.
+    // A product, as shifts are 32-bit on JavaScript.
+    final boostedSize = s.ringBufferSize * 4;
+
+    if (boostedSize <= _maxBoostedRingBufferSize) {
+      newSize = max(newSize, min(boostedSize, s.maxRingBufferSize));
+    }
   }
 
   final ringBufferSizeWithSlack = newSize + 37;
@@ -1332,14 +1342,18 @@ void _processCommands(State s, int fence) {
             count = literalBlockLength;
           }
 
-          if (count > fence - pos) {
-            count = fence - pos;
-          }
-
           final halves = halfWaterline - halfOffset - 2;
 
           if (count > halves * _literalsPerHalf) {
             count = halves > 0 ? halves * _literalsPerHalf : 1;
+          }
+
+          // Last, and never negative: at or past the fence no literal is
+          // read, and the check after them leaves for the write.
+          final room = fence - pos;
+
+          if (count > room) {
+            count = room > 0 ? room : 0;
           }
 
           literalBlockLength -= count;

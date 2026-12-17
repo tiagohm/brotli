@@ -25,6 +25,10 @@ final class BitWriter {
   /// Writes the [count] low bits of [bits], which must be less than
   /// `1 << count`, with [count] at most 48.
   void writeBits(int count, int bits) {
+    // The paths below differ for bits past `count`: one writes them, the
+    // other doesn't when `count` is 0.
+    assert(count >= 0 && count <= 48 && bits >= 0 && bits < _powerOfTwo(count), '$bits does not fit in $count bits');
+
     if (hasWideLoads) {
       // As `BrotliWriteBits` in C: the bits go after those of the current
       // byte, and the 7 bytes after it are written too, which clears them.
@@ -123,3 +127,6 @@ final class BitWriter {
   /// The byte holding the bits written after the last full byte, or 0.
   int get partialByte => (position & 7) == 0 ? 0 : buffer[position >> 3];
 }
+
+/// 2^[exponent], up to 2^48, without shifting past 31 bits, for JavaScript.
+int _powerOfTwo(int exponent) => exponent < 24 ? 1 << exponent : (1 << 24) * (1 << (exponent - 24));
