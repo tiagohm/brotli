@@ -954,6 +954,8 @@ void _copyUncompressedData(State s) {
   }
 
   _copyBytes(s, ringBuffer, s.pos, chunkLength);
+  // The bytes taken from the bit window may be past the end of the input.
+  _verify(s);
 
   s.metaBlockLength -= chunkLength;
   s.pos += chunkLength;
@@ -1222,8 +1224,12 @@ void _decompress(State s) {
             final index = (s.distRbIdx + _distanceShortCodeIndexOffset[distanceCode]) & 0x3;
             s.distance = s.rings[index] + _distanceShortCodeValueOffset[distanceCode];
 
-            if (s.distance < 0) {
-              throw const BrotliException('Negative distance');
+            // A distance must be positive (RFC 7932, section 4), as in the
+            // reference C decoder. The Java one only rejects negative
+            // distances: with 0, it copies what the ring buffer holds where
+            // the copy goes.
+            if (s.distance <= 0) {
+              throw const BrotliException('Invalid distance');
             }
           } else {
             final extraBits = s.distExtraBits[distanceCode];
@@ -1719,19 +1725,11 @@ void _readMoreInput(State s) {
 }
 
 void _doReadMoreInput(State s) {
-  if (s.isCareful != 0) {
-    // Streaming, with the rest of the input not received yet: nothing to read
-    // until the decoder is resumed.
+  if ((s.isCareful | s.endOfStreamReached) != 0) {
+    // Nothing to read: the rest of the input was not received yet (streaming,
+    // until the decoder is resumed), or there is none.
     _verify(s);
     return;
-  }
-
-  if (s.endOfStreamReached != 0) {
-    if (_halfAvailable(s) >= -2) {
-      return;
-    }
-
-    throw const BrotliException('Truncated input');
   }
 
   final input = s.input!;
@@ -1749,13 +1747,14 @@ void _doReadMoreInput(State s) {
       if (input.closed) {
         s.endOfStreamReached = 1;
       } else {
-        // Check from where less than `_safeguard` bytes are left. Not a
-        // shift of a negative number: on JavaScript, its result is unsigned.
-        s
-          ..isCareful = 1
-          ..halfWaterline = bytesInBuffer > _safeguard ? (bytesInBuffer - _safeguard) >> _logHalfSize : -1;
+        s.isCareful = 1;
       }
 
+      // Either way, the buffer isn't full: check from where less than
+      // `_safeguard` bytes are left that the decoder doesn't read past them.
+      // Not a shift of a negative number: on JavaScript, its result is
+      // unsigned.
+      s.halfWaterline = bytesInBuffer > _safeguard ? (bytesInBuffer - _safeguard) >> _logHalfSize : -1;
       s.tailBytes = bytesInBuffer;
       _bytesToNibbles(s, bytesInBuffer + _halfSize - 1);
       return;
@@ -1782,6 +1781,11 @@ void _doReadMoreInput(State s) {
 // While the bit reader holds all the input that the decoder can read before
 // the next check, nothing is verified nor saved, except at the start of
 // meta-block headers and when the buffer is refilled.
+//
+// The end of a closed input is handled by the same verifications: a decoder
+// that read past it has a truncated stream, and fails before any effect of
+// what it read there. The reference Java decoder goes on decoding what its
+// buffer holds after the input, until some check fails or the buffer ends.
 
 /// Thrown to stop decoding until more input is added.
 final class _NeedsMoreInput implements Exception {
@@ -1809,18 +1813,23 @@ void _doCheckpoint(State s) {
 
 /// A point from which decoding can resume.
 void _saveCheckpoint(State s) {
-  if (s.isStreaming == 0) {
-    return;
-  }
-
   _verify(s);
-  _saveSnapshot(s);
+
+  if (s.isStreaming != 0) {
+    _saveSnapshot(s);
+  }
 }
 
-/// Goes back to the last checkpoint if the decoder read past the input.
+/// Checks that the decoder didn't read past the input: if it did, goes back
+/// to the last checkpoint to wait for the rest of it, or fails if there is no
+/// more.
 void _verify(State s) {
-  if (s.isCareful != 0 && _unreadBits(s) < 0) {
-    _suspend(s);
+  if ((s.isCareful | s.endOfStreamReached) != 0 && _unreadBits(s) < 0) {
+    if (s.isCareful != 0) {
+      _suspend(s);
+    }
+
+    throw const BrotliException('Truncated input');
   }
 }
 
@@ -1939,7 +1948,7 @@ void _checkHealth(State s) {
   final byteOffset = (s.halfOffset << _logHalfSize) + ((s.bitOffset + 7) >> 3) - _byteness;
 
   if (byteOffset > s.tailBytes) {
-    throw const BrotliException('Read after end');
+    throw const BrotliException('Truncated input');
   }
 }
 
@@ -2282,11 +2291,18 @@ final class StreamDecoder {
           return;
         } on BrotliException {
           // An error after reading past the input may be caused by what was
-          // read there: wait for the actual input.
-          if (s.isCareful != 0 && _unreadBits(s) < 0) {
-            _restoreSnapshot(s);
-            _flush();
-            return;
+          // read there.
+          if ((s.isCareful | s.endOfStreamReached) != 0 && _unreadBits(s) < 0) {
+            if (s.isCareful != 0) {
+              // Wait for the actual input.
+              _restoreSnapshot(s);
+              _flush();
+              return;
+            }
+
+            // There is no more input: whatever was found there, the stream
+            // ends too early.
+            throw const BrotliException('Truncated input');
           }
 
           rethrow;

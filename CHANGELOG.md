@@ -68,6 +68,15 @@
   distances again, which copies with distance code 0 don't do, so the next
   copies that referred to them could take other distances: the stream was
   decoded to other bytes, or rejected.
+- Streams with a distance code that gives a distance of 0 are rejected, as
+  RFC 7932 requires and the reference C decoder does. Like the reference Java
+  decoder, the decoder only rejected negative distances: for 0, it copied the
+  bytes that its buffer held where the copy went, so a corrupted stream could
+  be decoded to other data instead of being rejected.
+- A stream that ends too early is always rejected with the message "Truncated
+  input". Like the reference Java decoder, the decoder went on with the bytes
+  that its buffer held after the input until some check failed, so the message
+  was often that of another error, and depended on the platform.
 
 ## 1.0.0
 

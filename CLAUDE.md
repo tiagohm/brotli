@@ -27,10 +27,11 @@ dart compile exe benchmark/decode_benchmark.dart -o build/bench.exe && build/ben
 dart compile exe benchmark/encode_benchmark.dart -o build/encode.exe && build/encode.exe 0 1 5 9
 ```
 
-Generated test data, never edited by hand:
+Generated files, never edited by hand:
 
 - `test/assets/encoded/*.br`: outputs of the reference C encoder, from `dart run tool/generate_encoder_fixtures.dart path/to/libbrotlienc`. It loads libbrotlienc 1.2.0 through FFI. Git for Windows ships one in `mingw64/bin/`, next to a `brotli.exe` that can check streams against the C decoder. The list of fixtures is `test/support/encoder_fixtures.dart`, shared by the generator and the tests. Regenerating must leave the existing fixtures unchanged.
 - `test/synth_test.dart`: from `dart run tool/generate_synth_test.dart path/to/SynthTest.java`, then `dart format`.
+- `lib/src/encoder/log2_table.dart`: the constants of `fastLog2`, from `dart run tool/generate_log2_table.dart`, then `dart format`. With `check`, the tool compares `fastLog2` with exact arithmetic for every integer below 2^25, in a few minutes.
 
 ## Architecture
 
@@ -45,10 +46,11 @@ Everything in `src/decoder/` and `src/encoder/` is internal; those files opt out
 ### Decoder: a port of the reference Java decoder
 
 - **State machine.** `src/decoder/decode.dart` runs over `State.runningState`, whose states are those of the Java decoder plus `_metadataDone`. `State` uses concrete typed-data fields on purpose, so element accesses stay monomorphic in the hot loop.
-- **Java vs C.** Where Java and the C decoder disagree, the code follows C and a comment says so. Examples: bytes after the end of the stream are ignored, and `ISUNCOMPRESSED` isn't read after a metadata length.
+- **Java vs C.** Where Java and the C decoder disagree, the code follows C and a comment says so. Examples: bytes after the end of the stream are ignored, `ISUNCOMPRESSED` isn't read after a metadata length, and a distance of 0 is rejected.
 - **Bit reader.** The bit window is 64 bits on the VM and dart2wasm, and 32 bits on dart2js, chosen by `_isJsNumber = identical(0, 0.0)`.
 - **One decoder for both inputs.** `StreamDecoder` decodes a whole input (`decodeBytes`, behind `convert`) and chunks added over time (the chunked conversion sink).
 - **Streaming with partial input.** When the input received so far is incomplete, the decoder runs in "careful" mode. It may read past the received input. `_verify` then detects it, restores the last snapshot (`_saveCheckpoint` / `_restoreSnapshot`, fields copied into `State.snapshot`) and throws `_NeedsMoreInput` until more input arrives.
+- **End of the input.** The same verifications reject a truncated stream. Once a closed input is read to its end, `_verify` throws "Truncated input" if the decoder read past it, and `_decode` turns any other error found past it into that one. The Java decoder goes on with what its buffer holds after the input.
 - **New decoder state** must be in the snapshot or safe to replay from a checkpoint. Anything visible to callers (output, callbacks, limit checks) happens only after `_verify` has passed.
 - **Output** goes out in chunks of at most 16 KiB that are never written again.
 - **`maxDecodedLength`** is checked against the length each meta-block declares in its header, before its data is decoded.
@@ -57,6 +59,7 @@ Everything in `src/decoder/` and `src/encoder/` is internal; those files opt out
 
 - **Byte-exact output.** The output must equal that of the C encoder as built by GCC or Clang for 64-bit platforms, with the same parameters. For example, `_chooseHasher` assumes `BROTLI_MAX_SIMD_QUALITY` = 6.
 - **Traceability.** Each file's header comment names the C files it ports. Doc comments name the C functions in backticks (`EncodeData`, `ChooseHasher`), and the order of operations, tie-breaking and float precision follow C.
+- **Logarithms.** `fastLog2` (`fast_log.dart`) is correctly rounded from 256 on, as C's `log2` nearly always is: it's computed with double-double arithmetic, not with `log` of `dart:math`. One ulp of difference changes how blocks are split at qualities 10 and 11.
 - **Two paths.** `createStreamEncoder` in `encode.dart` picks one:
   - Qualities 0 and 1: `FastEncoder`, with `compress_fragment.dart` (one pass) and `compress_fragment_two_pass.dart`. Each call compresses its input right away.
   - Qualities 2 to 11: `GeneralEncoder` (`general_encoder.dart`). Input goes into a ring buffer, the hashers in `hasher.dart` find backward references (`backward_references.dart`), and meta-blocks are written once enough of them gather.

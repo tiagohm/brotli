@@ -186,4 +186,45 @@ void main() {
       expect(codec.decode(const [0x11, 0xde]), isEmpty);
     });
   });
+
+  group('distance codes relative to the last distances', () {
+    // A hand-made stream of 10 "a", in one meta-block. Its bits, from the
+    // first one:
+    // - 0: a window of 16 bits;
+    // - 1, 0, 00, then 9 in 16 bits: last meta-block, not empty, of 10 bytes;
+    // - 000, 00, 0000, 00, 00: one block type of each kind, no postfix bits
+    //   nor direct distance codes, one tree for literals and for distances;
+    // - a code with one symbol for the literals ("a"), and one for the
+    //   commands (152: insert 3 literals, copy 2 bytes, with a distance);
+    // - a code with two symbols for the distances: 4 (the last distance
+    //   minus 1) for bit 0, and 8 (the last distance minus 3) for bit 1;
+    // - 0, 0: the distance codes of its two commands, which take no other
+    //   bits. The last distance is 4 at first, so they copy from 3, then
+    //   from 2 bytes before.
+    const tenLetters = [0x22, 0x01, 0x00, 0x00, 0x44, 0x58, 0x60, 0x52, 0x04, 0x02];
+
+    test('are decoded', () {
+      expect(brotli.decodeToString(tenLetters), 'a' * 10);
+    });
+
+    test('are rejected when they give a distance of 0', () {
+      // The second distance code becomes 8: the last distance, 3, minus 3.
+      // The reference C decoder rejects it; the Java one copies from where
+      // the copy goes, that is, what the ring buffer holds there.
+      final input = [...tenLetters]..[9] = 0x22;
+
+      expect(() => brotli.decode(input), throwsA(isA<BrotliException>()));
+
+      // One byte at a time, too.
+      final sink = brotli.decoder.startChunkedConversion(ByteConversionSink.withCallback((_) {}));
+
+      expect(() {
+        for (final byte in input) {
+          sink.add([byte]);
+        }
+
+        sink.close();
+      }, throwsA(isA<BrotliException>()));
+    });
+  });
 }
