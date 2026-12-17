@@ -43,7 +43,14 @@ const minUtf8Ratio = 0.75;
 final _f32Scratch = Float32List(1);
 
 /// [x] rounded to single precision.
+///
+/// On the Dart VM, through a SIMD value, which stays in a register: a list
+/// would take it through memory. On the web, those values are objects.
 double _f32(double x) {
+  if (hasWideLoads) {
+    return Float32x4.splat(x).x;
+  }
+
   _f32Scratch[0] = x;
   return _f32Scratch[0];
 }
@@ -406,6 +413,7 @@ final class BinaryTreeHasher extends Hasher {
     MatchBuffer? matches,
     int numMatches,
   ) {
+    final view = viewOf(data);
     final curIxMasked = curIx & mask;
     final maxCompLength = maxLength < maxTreeCompLength ? maxLength : maxTreeCompLength;
     final shouldRerootTree = maxLength >= maxTreeCompLength;
@@ -442,7 +450,8 @@ final class BinaryTreeHasher extends Hasher {
 
       final curLength = bestLengthLeft < bestLengthRight ? bestLengthLeft : bestLengthRight;
       final length =
-          curLength + matchLength(data, curIxMasked + curLength, data, prevIxMasked + curLength, maxLength - curLength);
+          curLength +
+          matchLengthWithin(data, view, curIxMasked + curLength, prevIxMasked + curLength, maxLength - curLength);
 
       if (matches != null && length > bestLength) {
         bestLength = length;
@@ -498,6 +507,7 @@ final class BinaryTreeHasher extends Hasher {
     MatchBuffer matches,
     int start,
   ) {
+    final view = viewOf(data);
     final curIxMasked = curIx & mask;
     var numMatches = start;
     var bestLength = 1;
@@ -517,7 +527,7 @@ final class BinaryTreeHasher extends Hasher {
         continue;
       }
 
-      final length = matchLength(data, prevIx, data, curIxMasked, maxLength);
+      final length = matchLengthWithin(data, view, prevIx, curIxMasked, maxLength);
 
       if (length > bestLength) {
         bestLength = length;
@@ -810,6 +820,17 @@ final class _CostModel {
   double literalCosts(int from, int to) => _f32(_literalCosts[to] - _literalCosts[from]);
 }
 
+/// The last copy length that has [copyCode], or [limit] if it is smaller.
+int _lastLengthOfCopyCode(int copyCode, int limit) {
+  if (copyCode >= copyBase.length - 1) {
+    return limit;
+  }
+
+  final last = copyBase[copyCode + 1] - 1;
+
+  return last < limit ? last : limit;
+}
+
 /// The 8 start positions of the smallest cost difference (`StartPosQueue`).
 final class _StartPosQueue {
   final _pos = List<int>.filled(8, 0);
@@ -902,6 +923,7 @@ final class _Zopfli {
   final int maxZopfliLength;
   final int maxIterations;
   late _CostModel model;
+  late final ByteData _view = wideView(ringBuffer);
   final queue = _StartPosQueue();
   final _scratchCache = Int32List(4);
 
@@ -998,6 +1020,8 @@ final class _Zopfli {
     final costCmd = model._costCmd;
     final costDist = model._costDist;
     final nodeCosts = nodes.cost;
+    final queueDistanceCache = queue._distanceCache;
+    final dictionaryLimit = dictionaryStart + gap;
     var result = 0;
 
     evaluateNode(pos);
@@ -1016,34 +1040,45 @@ final class _Zopfli {
       // Matches with the last distances from this start position.
       var bestLength = minLength - 1;
 
-      for (var j = 0; j < numDistanceShortCodes && bestLength < maxLength; j++) {
-        final backward = queue._distanceCache[4 * slot + _distanceCacheIndex[j]] + _distanceCacheOffset[j];
-        var prevIx = curIx - backward;
-        var length = 0;
-        final continuation = ringBuffer[curIxMasked + bestLength];
+      // This loop runs 16 times for each start position, at every byte: what
+      // doesn't change with `j` is taken out of it.
+      final slotCache = 4 * slot;
+      // The byte after the best length so far, and that length.
+      var continuation = 0;
+      var continuationLength = -1;
 
+      for (var j = 0; j < numDistanceShortCodes && bestLength < maxLength; j++) {
         if (curIxMasked + bestLength > mask) {
           break;
         }
 
+        final backward = queueDistanceCache[slotCache + _distanceCacheIndex[j]] + _distanceCacheOffset[j];
+        var length = 0;
+
         // A negative backward is a huge unsigned one in C: a static
         // dictionary word to ignore.
-        if (backward < 0 || backward > dictionaryStart + gap) {
+        if (backward < 0 || backward > dictionaryLimit) {
           continue;
         }
 
+        if (continuationLength != bestLength) {
+          continuationLength = bestLength;
+          continuation = ringBuffer[curIxMasked + bestLength];
+        }
+
         if (backward <= maxDistance) {
-          if (prevIx >= curIx) {
+          // Not 0: the position itself.
+          if (backward == 0) {
             continue;
           }
 
-          prevIx &= mask;
+          final prevIx = (curIx - backward) & mask;
 
           if (prevIx + bestLength > mask || continuation != ringBuffer[prevIx + bestLength]) {
             continue;
           }
 
-          length = matchLength(ringBuffer, prevIx, ringBuffer, curIxMasked, maxLength);
+          length = matchLengthWithin(ringBuffer, _view, prevIx, curIxMasked, maxLength);
         } else if (backward > dictionaryStart) {
           // In the compound dictionary, of size `gap`.
           final source = compoundDictionary!.source;
@@ -1063,17 +1098,21 @@ final class _Zopfli {
 
         final distCost = _f32(baseCost + costDist[j]);
 
-        for (var l = bestLength + 1; l <= length; l++) {
+        for (var l = bestLength + 1; l <= length;) {
+          // The cost is the same for all the lengths of a copy length code.
           final copyCode = copyLengthCode(l);
           final cmdCode = combineLengthCodes(insCode, copyCode, j == 0);
           final cost = _f32(_f32((cmdCode < 128 ? baseCost : distCost) + copyExtra[copyCode]) + costCmd[cmdCode]);
+          final last = _lastLengthOfCopyCode(copyCode, length);
 
-          if (cost < nodeCosts[pos + l]) {
-            nodes.update(pos, start, l, l, backward, j + 1, cost);
-            result = max(result, l);
+          for (; l <= last; l++) {
+            if (cost < nodeCosts[pos + l]) {
+              nodes.update(pos, start, l, l, backward, j + 1, cost);
+              result = max(result, l);
+            }
           }
 
-          bestLength = l;
+          bestLength = last;
         }
       }
 
@@ -1103,15 +1142,20 @@ final class _Zopfli {
           length = maxMatchLength;
         }
 
-        for (; length <= maxMatchLength; length++) {
+        while (length <= maxMatchLength) {
+          // The cost is the same for all the lengths of a copy length code,
+          // and for those of a dictionary word, which has a single one.
           final lengthCode = isDictionaryMatch ? matches.lengthCodeAt(m) : length;
           final copyCode = copyLengthCode(lengthCode);
           final cmdCode = combineLengthCodes(insCode, copyCode, false);
           final cost = _f32(_f32(distCost + copyExtra[copyCode]) + costCmd[cmdCode]);
+          final last = isDictionaryMatch ? maxMatchLength : _lastLengthOfCopyCode(copyCode, maxMatchLength);
 
-          if (cost < nodeCosts[pos + length]) {
-            nodes.update(pos, start, length, lengthCode, distance, 0, cost);
-            result = max(result, length);
+          for (; length <= last; length++) {
+            if (cost < nodeCosts[pos + length]) {
+              nodes.update(pos, start, length, isDictionaryMatch ? lengthCode : length, distance, 0, cost);
+              result = max(result, length);
+            }
           }
         }
       }

@@ -420,7 +420,7 @@ MetaBlockSplit buildMetaBlockGreedy(
   int mask,
   int prevByte,
   int prevByte2,
-  List<int> contextLookup,
+  Int32List contextLookup,
   int contextLookupOffset,
   int numContexts,
   List<int>? staticContextMap,
@@ -629,7 +629,7 @@ final class _BlockSplitIterator {
   Commands commands,
   int numCommands,
   int literalContextMode,
-  List<int> contextLookup,
+  Int32List contextLookup,
 ) {
   // Histogram ids must fit in a byte.
   const maxNumberOfHistograms = 256;

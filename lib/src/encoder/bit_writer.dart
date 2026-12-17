@@ -2,6 +2,8 @@
 
 import 'dart:typed_data';
 
+import 'hash.dart';
+
 /// Writes bits to a byte buffer, least significant bit first, as
 /// `BrotliWriteBits` of the reference C encoder.
 ///
@@ -9,10 +11,13 @@ import 'dart:typed_data';
 /// the bytes it moves into, so a position can be moved back ([rewind]) and
 /// written again.
 final class BitWriter {
-  BitWriter(this.buffer, [this.position = 0]);
+  BitWriter(this.buffer, [this.position = 0]) : _view = wideView(buffer);
 
   /// The output. It must have room for everything written, plus 8 bytes.
   final Uint8List buffer;
+
+  /// [wideView] of [buffer], to write 8 bytes at once.
+  final ByteData _view;
 
   /// The number of bits written.
   int position;
@@ -20,6 +25,17 @@ final class BitWriter {
   /// Writes the [count] low bits of [bits], which must be less than
   /// `1 << count`, with [count] at most 48.
   void writeBits(int count, int bits) {
+    if (hasWideLoads) {
+      // As `BrotliWriteBits` in C: the bits go after those of the current
+      // byte, and the 7 bytes after it are written too, which clears them.
+      final index = position >> 3;
+      final offset = position & 7;
+
+      _view.setUint64(index, (offset == 0 ? 0 : buffer[index]) | (bits << offset), Endian.little);
+      position += count;
+      return;
+    }
+
     if (count == 0) {
       return;
     }
@@ -33,6 +49,17 @@ final class BitWriter {
     }
 
     _write(count, bits);
+  }
+
+  /// [writeBits] of [bits1], then of [bits2]: at once where a write takes
+  /// that many bits, with [count1] + [count2] at most 48.
+  void writeBits2(int count1, int bits1, int count2, int bits2) {
+    if (hasWideLoads) {
+      writeBits(count1 + count2, bits1 | (bits2 << count1));
+    } else {
+      writeBits(count1, bits1);
+      writeBits(count2, bits2);
+    }
   }
 
   void _write(int count, int bits) {

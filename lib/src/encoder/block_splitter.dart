@@ -554,7 +554,7 @@ final class _ByteVectorSplitter {
   List<Histogram> _newHistograms(int count) => List.generate(count, (_) => Histogram(_dataSize));
 
   /// `InitialEntropyCodes`.
-  void _initialEntropyCodes(List<int> data, int length, int stride, int numHistograms, List<Histogram> histograms) {
+  void _initialEntropyCodes(Uint16List data, int length, int stride, int numHistograms, List<Histogram> histograms) {
     final seed = Uint32List(1)..[0] = 7;
     final blockLength = length ~/ numHistograms;
 
@@ -579,7 +579,7 @@ final class _ByteVectorSplitter {
 
   /// `RefineEntropyCodes`: adds random samples to the histograms in turn.
   void _refineEntropyCodes(
-    List<int> data,
+    Uint16List data,
     int length,
     int stride,
     int numHistograms,
@@ -612,7 +612,7 @@ final class _ByteVectorSplitter {
   /// `FindBlocks`: the histogram of each symbol, with a cost for each
   /// switch. Returns the number of blocks.
   int _findBlocks(
-    List<int> data,
+    Uint16List data,
     int length,
     double blockSwitchBitcost,
     int numHistograms,
@@ -663,14 +663,22 @@ final class _ByteVectorSplitter {
       const prologueLength = 2000;
       const multiplier = 0.07 / 2000;
 
+      var best = -1;
+
       for (var k = 0; k < numHistograms; k++) {
         // The symbol with histogram k.
-        cost[k] += insertCost[insertCostIx + k];
+        final c = cost[k] + insertCost[insertCostIx + k];
 
-        if (cost[k] < minCost) {
-          minCost = cost[k];
-          blockId[byteIx] = k;
+        cost[k] = c;
+
+        if (c < minCost) {
+          minCost = c;
+          best = k;
         }
+      }
+
+      if (best >= 0) {
+        blockId[byteIx] = best;
       }
 
       // More blocks at the beginning.
@@ -679,11 +687,13 @@ final class _ByteVectorSplitter {
       }
 
       for (var k = 0; k < numHistograms; k++) {
-        cost[k] -= minCost;
+        final c = cost[k] - minCost;
 
-        if (cost[k] >= blockSwitchCost) {
+        if (c >= blockSwitchCost) {
           cost[k] = blockSwitchCost;
           switchSignal[ix + (k >> 3)] |= 1 << (k & 7);
+        } else {
+          cost[k] = c;
         }
       }
     }
@@ -735,7 +745,7 @@ final class _ByteVectorSplitter {
 
   /// `BuildBlockHistograms`.
   void _buildBlockHistograms(
-    List<int> data,
+    Uint16List data,
     int length,
     Uint8List blockIds,
     int numHistograms,
@@ -752,7 +762,7 @@ final class _ByteVectorSplitter {
 
   /// `ClusterBlocks`: merges the histograms of the blocks into at most 256
   /// block types.
-  void _clusterBlocks(List<int> data, int length, int numBlocks, Uint8List blockIds, BlockSplit split) {
+  void _clusterBlocks(Uint16List data, int length, int numBlocks, Uint8List blockIds, BlockSplit split) {
     final histogramSymbols = Uint32List(numBlocks);
     final sizes = Uint32List(_histogramsPerBatch);
     final newClusters = Uint32List(_histogramsPerBatch);
@@ -920,7 +930,7 @@ final class _ByteVectorSplitter {
   /// `SplitByteVector`: splits `data[0:length]` into blocks of similar
   /// statistics.
   void split(
-    List<int> data,
+    Uint16List data,
     int length,
     int symbolsPerHistogram,
     int maxHistograms,
@@ -1009,25 +1019,17 @@ void splitBlock(
     literalsCount += commands.insertLen[i];
   }
 
-  final literals = Uint8List(literalsCount);
+  // As 16-bit symbols, like the commands and the distances, so that the
+  // splitter reads lists of a single type.
+  final literals = Uint16List(literalsCount);
   var literalPos = 0;
   var fromPos = pos & mask;
 
   for (var i = 0; i < numCommands; i++) {
-    var insertLength = commands.insertLen[i];
+    final insertLength = commands.insertLen[i];
 
-    if (fromPos + insertLength > mask) {
-      final headSize = mask + 1 - fromPos;
-
-      literals.setRange(literalPos, literalPos + headSize, data, fromPos);
-      fromPos = 0;
-      literalPos += headSize;
-      insertLength -= headSize;
-    }
-
-    if (insertLength > 0) {
-      literals.setRange(literalPos, literalPos + insertLength, data, fromPos);
-      literalPos += insertLength;
+    for (var j = 0; j < insertLength; j++) {
+      literals[literalPos++] = data[(fromPos + j) & mask];
     }
 
     fromPos = (fromPos + insertLength + commands.copyLength(i)) & mask;

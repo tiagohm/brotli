@@ -56,6 +56,11 @@
   single Huffman code skip the context lookup (as in the reference C decoder),
   and the Huffman codes of a meta-block are read without allocating. Small
   inputs gain the most from the last one.
+- Encoding is faster on the Dart VM, with the same output: by about 60% at
+  qualities 0 and 1, 30% to 45% from 2 to 4, and 20% to 45% from 5 to 9.
+  Qualities 10 and 11 gain little on text, and up to twice the speed on data
+  with long repetitions. Hashes and match lengths read 8 bytes at once, and
+  bits are written 8 bytes at once.
 
 ### Fixes
 

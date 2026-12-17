@@ -9,6 +9,7 @@ import 'bit_writer.dart';
 import 'command.dart';
 import 'entropy_encode.dart';
 import 'fast_log.dart';
+import 'hash.dart';
 import 'metablock.dart';
 import 'tables.dart';
 
@@ -36,7 +37,7 @@ final class Histogram {
   }
 
   /// `HistogramAddVector`.
-  void addVector(List<int> values, int start, int count) {
+  void addVector(Uint16List values, int start, int count) {
     for (var i = start; i < start + count; i++) {
       data[values[i]]++;
     }
@@ -106,6 +107,11 @@ void _storeCommandExtra(Commands commands, int i, BitWriter writer) {
   final insertExtraValue = insertLength - insertBase[insertCode];
   final copyExtraValue = copyLenCode - copyBase[copyCode];
 
+  if (hasWideLoads) {
+    writer.writeBits(insertNumExtra + copyExtra[copyCode], insertExtraValue | (copyExtraValue << insertNumExtra));
+    return;
+  }
+
   // Up to 24 + 24 bits: written in two parts, as JavaScript shifts are 32-bit.
   writer
     ..writeBits(insertNumExtra, insertExtraValue)
@@ -150,26 +156,46 @@ void _storeDataWithHuffmanCodes(
   int mask,
   Commands commands,
   int numCommands,
-  List<int> literalDepth,
-  List<int> literalBits,
-  List<int> commandDepth,
-  List<int> commandBits,
-  List<int> distanceDepth,
-  List<int> distanceBits,
+  Uint8List literalDepth,
+  Uint16List literalBits,
+  Uint8List commandDepth,
+  Uint16List commandBits,
+  Uint8List distanceDepth,
+  Uint16List distanceBits,
   BitWriter writer,
 ) {
+  final cmdPrefix = commands.cmdPrefix;
+  final insertLen = commands.insertLen;
+  final distPrefix = commands.distPrefix;
   var pos = startPosition;
 
   for (var i = 0; i < numCommands; i++) {
-    final commandCode = commands.cmdPrefix[i];
+    final commandCode = cmdPrefix[i];
 
     writer.writeBits(commandDepth[commandCode], commandBits[commandCode]);
     _storeCommandExtra(commands, i, writer);
 
-    for (var j = commands.insertLen[i]; j != 0; j--) {
+    final end = pos + insertLen[i];
+
+    if (hasWideLoads) {
+      // Three literals, of at most 15 bits each, in a write.
+      for (; pos + 3 <= end; pos += 3) {
+        final l0 = input[pos & mask];
+        final l1 = input[(pos + 1) & mask];
+        final l2 = input[(pos + 2) & mask];
+        final depth0 = literalDepth[l0];
+        final depth1 = depth0 + literalDepth[l1];
+
+        writer.writeBits(
+          depth1 + literalDepth[l2],
+          literalBits[l0] | (literalBits[l1] << depth0) | (literalBits[l2] << depth1),
+        );
+      }
+    }
+
+    for (; pos < end; pos++) {
       final literal = input[pos & mask];
       writer.writeBits(literalDepth[literal], literalBits[literal]);
-      pos++;
     }
 
     final copyLength = commands.copyLength(i);
@@ -177,14 +203,22 @@ void _storeDataWithHuffmanCodes(
     pos += copyLength;
 
     if (copyLength != 0 && commandCode >= 128) {
-      final distanceCode = commands.distPrefix[i] & 0x3FF;
+      final prefix = distPrefix[i];
+      final distanceCode = prefix & 0x3FF;
 
       writer
         ..writeBits(distanceDepth[distanceCode], distanceBits[distanceCode])
-        ..writeBits(commands.distPrefix[i] >> 10, commands.distExtra[i]);
+        ..writeBits(prefix >> 10, commands.distExtra[i]);
     }
   }
 }
+
+// The static codes, as the lists of the codes built for a meta-block, so that
+// [_storeDataWithHuffmanCodes] reads lists of a single type.
+final _staticCommandCodeDepth = Uint8List.fromList(staticCommandCodeDepth);
+final _staticCommandCodeBits = Uint16List.fromList(staticCommandCodeBits);
+final _staticDistanceCodeDepth = Uint8List.fromList(staticDistanceCodeDepth);
+final _staticDistanceCodeBits = Uint16List.fromList(staticDistanceCodeBits);
 
 /// `StoreSimpleHuffmanTree`.
 void storeSimpleHuffmanTree(Uint8List depths, List<int> symbols, int numSymbols, int maxBits, BitWriter writer) {
@@ -414,10 +448,10 @@ void storeMetaBlockFast(
       numCommands,
       arena.literalDepth,
       arena.literalBits,
-      staticCommandCodeDepth,
-      staticCommandCodeBits,
-      staticDistanceCodeDepth,
-      staticDistanceCodeBits,
+      _staticCommandCodeDepth,
+      _staticCommandCodeBits,
+      _staticDistanceCodeDepth,
+      _staticDistanceCodeBits,
       writer,
     );
   } else {
@@ -927,7 +961,7 @@ void storeMetaBlock(
   bool isLast,
   DistanceParams dist,
   int literalContextMode,
-  List<int> contextLookup,
+  Int32List contextLookup,
   Commands commands,
   int numCommands,
   MetaBlockSplit mb,
