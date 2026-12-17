@@ -42,15 +42,19 @@ enum BrotliEncoderMode {
 /// same parameters, as built by GCC or Clang for 64-bit platforms. At levels 5
 /// to 9, builds with MSVC or for 32-bit platforms choose other hashers, so their
 /// output differs, while being as valid.
+///
+/// With a [compoundDictionary], data that resembles it compresses much better.
 final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// Creates a Brotli encoder.
   ///
-  /// See [quality], [windowBits], [mode] and [sizeHint].
+  /// See [quality], [windowBits], [mode], [sizeHint] and
+  /// [compoundDictionary].
   const BrotliEncoder({
     this.quality = defaultQuality,
     this.windowBits = defaultWindowBits,
     this.mode = BrotliEncoderMode.generic,
     this.sizeHint,
+    this.compoundDictionary = const [],
   });
 
   /// The lowest [quality] level.
@@ -131,6 +135,37 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// [convert] uses the length of its input instead.
   final int? sizeHint;
 
+  /// A raw dictionary that the compressed data can copy from, or an empty
+  /// list for none.
+  ///
+  /// Copies reach into it beyond the window, as if it came right before the
+  /// input, so data that resembles it compresses much better: a new version
+  /// of a file, with the previous one as the dictionary, or short messages,
+  /// with typical ones. The data must then be decompressed with the same
+  /// dictionary: see `BrotliDecoder.compoundDictionary`. This is how
+  /// "Compression Dictionary Transport" (RFC 9842) compresses HTTP responses,
+  /// with the `dcb` content encoding (which puts a header of its own before
+  /// the stream).
+  ///
+  /// The data is compressed as the reference encoder compresses a stream with
+  /// the dictionary prepared as `BROTLI_SHARED_DICTIONARY_RAW` and attached
+  /// (`BrotliEncoderAttachPreparedDictionary`), as `brotli -D` does. Only
+  /// [convert] differs, for empty input and for data that doesn't compress,
+  /// which it stores as `BrotliEncoderCompress` (without a dictionary) does.
+  ///
+  /// As in the reference encoder, copies come from the dictionary from level
+  /// 5. Levels 0 and 1, including the default level, don't use it: their
+  /// output doesn't change. At levels 2 to 4, it only shifts the distances of
+  /// the words of the built-in dictionary of Brotli, so their output can still
+  /// need it to be decompressed. Copies reach about 64 MiB back (128 MiB in
+  /// [BrotliEncoderMode.font]), through the window, then the dictionary: the
+  /// start of a larger one isn't used.
+  ///
+  /// From level 5, each conversion first indexes the dictionary, in time and
+  /// memory proportional to its size. A [Uint8List] isn't copied: it must not
+  /// change while a conversion uses it.
+  final List<int> compoundDictionary;
+
   /// Compresses [input] into a complete Brotli stream.
   ///
   /// Throws a [RangeError] if [quality] or [windowBits] is out of range, or
@@ -148,7 +183,20 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
       quality: quality,
       windowBits: windowBits,
       isFont: mode == BrotliEncoderMode.font,
+      compoundDictionary: _compoundDictionaryBytes,
     );
+  }
+
+  /// [compoundDictionary] as a [Uint8List], or `null` if empty or unused, at
+  /// levels 0 and 1.
+  Uint8List? get _compoundDictionaryBytes {
+    final dictionary = compoundDictionary;
+
+    if (dictionary.isEmpty || quality < 2) {
+      return null;
+    }
+
+    return dictionary is Uint8List ? dictionary : Uint8List.fromList(dictionary);
   }
 
   /// Starts a chunked compression, whose output goes to [sink].
@@ -201,6 +249,7 @@ final class BrotliEncoderSink implements ByteConversionSink {
         // As the reference encoder, which takes at most 30 bits.
         sizeHint: min(encoder.sizeHint ?? 0, 1 << 30),
         isFont: encoder.mode == BrotliEncoderMode.font,
+        compoundDictionary: encoder._compoundDictionaryBytes,
       ),
       _isBuffered = encoder.quality < 2,
       _blockSize = 1 << encoder.windowBits;

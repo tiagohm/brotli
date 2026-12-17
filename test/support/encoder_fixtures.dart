@@ -61,3 +61,66 @@ const metadataQualities = [0, 1, 2, 3, 4, 5, 9, 10, 11];
 /// The content of the metadata block at [index] in [metadataBlocks] (or after
 /// them), of [length] bytes.
 List<int> metadataContent(int index, int length) => [for (var i = 0; i < length; i++) (index * 37 + i * 11) & 0xFF];
+
+/// `<name>.q<quality>.w<windowBits>.br`, for each name: `test/assets/<input>.txt`
+/// compressed with a raw dictionary attached (`BrotliEncoderPrepareDictionary`
+/// with `BROTLI_SHARED_DICTIONARY_RAW`, then
+/// `BrotliEncoderAttachPreparedDictionary`), at each (quality, windowBits),
+/// as `BrotliEncoderCompress` would: `BrotliEncoderCompressStream` finishes at
+/// once, with the length of the input as `BROTLI_PARAM_SIZE_HINT`.
+///
+/// The dictionary is `dictionary.$1`, from byte `dictionary.$2` to
+/// `dictionary.$3` (or the end, if `null`). Qualities 0 and 1 don't use it, 2
+/// to 4 only shift the distances of the static dictionary, 5 to 9 find copies
+/// in it with each hasher (H40, H41 and H42 with windows up to 16 bits, H58,
+/// H5, and H68 and H6 from 1 MB), and 10 and 11 in the shortest path search.
+/// A part of the input as the dictionary gives copies longer than a block of
+/// input, continued by the next one; a dictionary of more than 2 MiB has a
+/// larger hash table. With `font`, the input is compressed in
+/// `BROTLI_MODE_FONT`, whose distance parameters (from quality 4) reach twice
+/// as far.
+///
+/// Not covered: a dictionary larger than the largest distance (about 64 MiB,
+/// window included), whose start can't be copied from. Its hash table alone
+/// would take hundreds of MB.
+const dictionaryFixtures = {
+  'alice.dict_alice': (
+    input: 'alice',
+    dictionary: ('alice', 30000, 100000),
+    font: false,
+    configs: [
+      (0, 22), (1, 22), (2, 22), (3, 22), (4, 22), (5, 22), (6, 22), (7, 22), (8, 22), (9, 22), (10, 22), (11, 22), //
+      (2, 10), (4, 16), (5, 10), (5, 16), (7, 16), (9, 16), (9, 18), (10, 16), (11, 16), (11, 10), //
+    ],
+  ),
+  'unicode.dict_alice': (
+    input: 'unicode',
+    dictionary: ('alice', 0, 20000),
+    font: false,
+    configs: [(1, 16), (3, 16), (5, 22), (6, 16), (8, 22), (9, 22), (10, 22), (11, 16)],
+  ),
+  'alice.dict_bible': (
+    input: 'alice',
+    dictionary: ('bible', 0, null),
+    font: false,
+    configs: [(4, 22), (5, 22), (9, 16), (10, 22), (11, 22)],
+  ),
+  'world192.dict_world192': (
+    input: 'world192',
+    dictionary: ('world192', 1000000, 1100000),
+    font: false,
+    configs: [(4, 22), (5, 22), (8, 20)],
+  ),
+  'alice.font.dict_alice': (
+    input: 'alice',
+    dictionary: ('alice', 30000, 100000),
+    font: true,
+    configs: [(4, 22), (5, 22), (9, 16), (10, 22), (11, 22)],
+  ),
+};
+
+/// `alice.dict_alice.flushed.q<quality>.w16.br`: `alice.txt` compressed as
+/// `alice.flushed.q<quality>.w16.br` (see [flushOffsets]), at each of
+/// [dictionaryFlushQualities], with the dictionary of `alice.dict_alice` in
+/// [dictionaryFixtures] attached.
+const dictionaryFlushQualities = [0, 2, 4, 5, 7, 9, 10, 11];

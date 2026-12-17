@@ -27,6 +27,11 @@ const _files = [
   'xyzzy',
 ];
 
+// Streams of the reference encoder with a part of alice.txt as compound
+// dictionary (see dictionaryFixtures in support/encoder_fixtures.dart), by
+// quality and window: they copy from it with the last distance.
+const _dictionaryStreams = [(10, 22), (11, 16)];
+
 // Streams compressed with `BROTLI_OPERATION_FLUSH` after each of 12 messages,
 // with the size of the compressed stream after each flush. The messages are
 // the first bytes of `alice.txt`, cut in pieces of these lengths.
@@ -47,6 +52,7 @@ void main() {
       for (final quality in _flushOffsets.keys) 'flushed_q$quality.br',
       'alice.large_window.q5.br',
       'alice.window10.q5.br',
+      for (final (quality, windowBits) in _dictionaryStreams) 'encoded/alice.dict_alice.q$quality.w$windowBits.br',
       for (var quality = 0; quality <= 11; quality++) 'mussum_ipsum.$quality.br',
       'mussum_ipsum.txt',
     ]);
@@ -102,6 +108,19 @@ void main() {
       final decoder = BrotliDecoder(compoundDictionary: ascii.encode('Kot lomom kolol slona!'));
 
       expect(ascii.decode(_decodeInChunks(Uint8List.fromList(input), [1], decoder: decoder)), 'Kot lomom kolol slona!');
+    });
+
+    test('compound dictionary of the reference encoder', () {
+      final alice = assets['alice.txt']!;
+      final decoder = BrotliDecoder(compoundDictionary: Uint8List.sublistView(alice, 30000, 100000));
+
+      for (final (quality, windowBits) in _dictionaryStreams) {
+        expect(
+          _decodeInChunks(assets['encoded/alice.dict_alice.q$quality.w$windowBits.br']!, [1, 7, 300], decoder: decoder),
+          alice,
+          reason: 'quality $quality, window $windowBits',
+        );
+      }
     });
 
     test('empty chunks', () {

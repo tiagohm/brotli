@@ -66,6 +66,7 @@ Everything in `src/decoder/` and `src/encoder/` is internal; those files opt out
   - Quality 3: `storeMetaBlockTrivial`.
   - Qualities 4 to 9: greedy splitting in `metablock.dart`.
   - Qualities 10 and 11: `buildMetaBlock` and `block_splitter.dart`.
+- **Compound dictionary.** `compound_dictionary.dart` ports the raw dictionary (`BROTLI_SHARED_DICTIONARY_RAW`, one chunk, as the public API of the decoder takes). From quality 2, static dictionary distances are shifted by its size (`gap`). Qualities 5 to 9 look it up after the hasher in `createBackwardReferences`, and 10 and 11 merge its matches with those of H10 in `zopfli.dart`. Qualities 0 and 1 ignore it.
 - **Output.** `bit_stream.dart` and `entropy_encode.dart` write the bits through `BitWriter`.
 - **`BrotliEncoderSink` buffering.** At qualities 0 and 1, the sink buffers input into blocks of `1 << windowBits`, so the output doesn't depend on how the input is split. From quality 2, the ring buffer takes care of that.
 - **`convert`** (`encodeBytes`) behaves like `BrotliEncoderCompress`: an empty input becomes `[6]`, and an output larger than `maxCompressedSize` is replaced by a stored stream.

@@ -1249,6 +1249,15 @@ void _decompress(State s) {
         }
 
         if (s.distance > s.maxDistance) {
+          // A copy from the compound dictionary updates the last distances as
+          // one from the window does: not for distance code 0, as in the C
+          // decoder. The Java decoder updates them for any code, in
+          // `initializeCompoundDictionaryCopy`.
+          if (distanceCode > 0 && s.distance - s.maxDistance - 1 < s.cdTotalSize) {
+            s.distRbIdx = (s.distRbIdx + 1) & 0x3;
+            s.rings[s.distRbIdx] = s.distance;
+          }
+
           s.runningState = _useDictionary;
           continue;
         }
@@ -1555,9 +1564,7 @@ void _initializeCompoundDictionaryCopy(State s, int address, int length) {
     throw const BrotliException('Invalid backward reference');
   }
 
-  // Update the recent distances cache.
-  s.distRbIdx = (s.distRbIdx + 1) & 0x3;
-  s.rings[s.distRbIdx] = s.distance;
+  // The last distances are updated when the distance is read.
   s.metaBlockLength -= length;
   s.cdBrIndex = index;
   s.cdBrOffset = address - s.cdChunkOffsets[index];

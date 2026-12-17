@@ -17,7 +17,8 @@ compressed data.
 - **Safe with untrusted input**: an optional size limit rejects decompression
   bombs before decompressing them.
 - **Metadata**: writes and reads the metadata blocks of Brotli streams.
-- **Compound dictionaries**: decodes data compressed with a custom dictionary.
+- **Compound dictionaries**: compresses and decodes data with a custom
+  dictionary, as for Compression Dictionary Transport (RFC 9842).
 - **Large windows**: optionally decodes streams created with
   `brotli --large_window`.
 - **Well tested**: checked against the test vectors and the synthetic test
@@ -204,12 +205,44 @@ blocks hold up to 16 MiB each, stored without compression.
 
 ### Compound dictionaries
 
-If the data was compressed with a custom dictionary, pass the same dictionary
-to the codec:
+Data that resembles a known dictionary compresses much better with it: a new
+version of a file, with the previous one as the dictionary, or short messages,
+with typical ones. Copies reach into the dictionary beyond the window, as if it
+came before the data. Pass the same dictionary to compress and to decompress:
 
 ```dart
-final codec = BrotliCodec(compoundDictionary: dictionary);
+final codec = BrotliCodec(quality: 9, compoundDictionary: dictionary);
+final compressed = codec.encode(data);
 final bytes = codec.decode(compressed);
+
+// Or with a converter, for streams too:
+final encoder = BrotliEncoder(quality: 9, compoundDictionary: dictionary);
+final decoder = BrotliDecoder(compoundDictionary: dictionary);
+```
+
+Choose a level from 5: as in the reference encoder, copies come from the
+dictionary from level 5, levels 0 and 1 (the default is 1) don't use it, and at
+levels 2 to 4 it only shifts the distances of the built-in dictionary of Brotli.
+The output is the same as the one of `brotli -D dictionary` with the same
+parameters, except that `convert` stores empty input and data that doesn't
+compress as `BrotliEncoderCompress` does. From level 5, each conversion first
+indexes the dictionary, in time proportional to its size.
+
+[Compression Dictionary Transport](https://www.rfc-editor.org/rfc/rfc9842)
+compresses HTTP responses this way, with a previous response as the dictionary.
+Its `dcb` content encoding puts a header before the Brotli stream: 4 bytes,
+`FF 44 43 42`, then the SHA-256 hash of the dictionary, which the server also
+needs to match the `Available-Dictionary` header of requests. With
+[`package:crypto`](https://pub.dev/packages/crypto):
+
+```dart
+import 'package:crypto/crypto.dart';
+
+final header = [0xFF, 0x44, 0x43, 0x42, ...sha256.convert(dictionary).bytes];
+final body = [...header, ...encoder.convert(response)];
+
+// The other way round, once the body is known to start with the header:
+final bytes = decoder.convert(body.sublist(header.length));
 ```
 
 ### Large windows

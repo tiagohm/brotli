@@ -8,6 +8,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'command.dart';
+import 'compound_dictionary.dart';
 import 'hasher.dart';
 import 'static_dictionary.dart';
 
@@ -49,6 +50,12 @@ final class BackwardReferencesState {
 
 /// Finds the commands of `ringBuffer[position:position+numBytes]`
 /// (`CreateBackwardReferences`), appending them to [commands].
+///
+/// With a [compoundDictionary], the distances of the static dictionary are
+/// shifted by its size, and from quality 5 matches are also looked for in it
+/// (`CreateBackwardReferencesD*`): the hashers of qualities 2 to 4
+/// (`HashLongestMatchQuickly`) have no such variant in C, which falls back to
+/// the one without the dictionary.
 void createBackwardReferences(
   int numBytes,
   int position,
@@ -60,9 +67,12 @@ void createBackwardReferences(
   Hasher hasher,
   Int32List distanceCache,
   Commands commands,
-  BackwardReferencesState state,
-) {
+  BackwardReferencesState state, {
+  CompoundDictionary? compoundDictionary,
+}) {
   final dictionary = EncoderDictionary.instance;
+  final gap = compoundDictionary?.size ?? 0;
+  final compound = hasher is QuicklyHasher ? null : compoundDictionary;
   final maxBackwardLimit = (1 << windowBits) - _windowGap;
   var insertLength = state.lastInsertLength;
   final posEnd = position + numBytes;
@@ -96,6 +106,16 @@ void createBackwardReferences(
       position,
       maxLength,
       maxDistance,
+      dictionaryStart + gap,
+      dist.maxDistance,
+      sr,
+    );
+    compound?.findMatch(
+      ringBuffer,
+      ringBufferMask,
+      distanceCache,
+      position,
+      maxLength,
       dictionaryStart,
       dist.maxDistance,
       sr,
@@ -125,6 +145,16 @@ void createBackwardReferences(
           position + 1,
           maxLength,
           maxDistance,
+          dictionaryStart + gap,
+          dist.maxDistance,
+          sr2,
+        );
+        compound?.findMatch(
+          ringBuffer,
+          ringBufferMask,
+          distanceCache,
+          position + 1,
+          maxLength,
           dictionaryStart,
           dist.maxDistance,
           sr2,
@@ -149,9 +179,9 @@ void createBackwardReferences(
 
       // The first 16 codes are special short codes, and the smallest offset
       // is 1.
-      final distanceCode = computeDistanceCode(sr.distance, dictionaryStart, distanceCache);
+      final distanceCode = computeDistanceCode(sr.distance, dictionaryStart + gap, distanceCache);
 
-      if (sr.distance <= dictionaryStart && distanceCode > 0) {
+      if (sr.distance <= dictionaryStart + gap && distanceCode > 0) {
         distanceCache
           ..[3] = distanceCache[2]
           ..[2] = distanceCache[1]

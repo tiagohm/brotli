@@ -13,6 +13,7 @@ import 'dart:typed_data';
 
 import 'backward_references.dart';
 import 'command.dart';
+import 'compound_dictionary.dart';
 import 'entropy_encode.dart';
 import 'fast_log.dart';
 import 'hash.dart';
@@ -304,6 +305,44 @@ final class MatchBuffer {
   }
 
   void copy(int to, int from) => set(to, data[2 * from], data[2 * from + 1]);
+
+  /// Copies the match at [from] in [other] to [to].
+  void copyFrom(int to, MatchBuffer other, int from) => set(to, other.data[2 * from], other.data[2 * from + 1]);
+}
+
+/// `MergeMatches`: the [length1] matches of [source1] and the [length2] of
+/// [source2], each sorted by length, written to [destination] from [start]
+/// by length, then distance.
+void _mergeMatches(
+  MatchBuffer destination,
+  int start,
+  MatchBuffer source1,
+  int length1,
+  MatchBuffer source2,
+  int length2,
+) {
+  var i1 = 0;
+  var i2 = 0;
+  var d = start;
+
+  while (i1 < length1 && i2 < length2) {
+    final l1 = source1.lengthAt(i1);
+    final l2 = source2.lengthAt(i2);
+
+    if (l1 < l2 || (l1 == l2 && source1.distanceAt(i1) < source2.distanceAt(i2))) {
+      destination.copyFrom(d++, source1, i1++);
+    } else {
+      destination.copyFrom(d++, source2, i2++);
+    }
+  }
+
+  while (i1 < length1) {
+    destination.copyFrom(d++, source1, i1++);
+  }
+
+  while (i2 < length2) {
+    destination.copyFrom(d++, source2, i2++);
+  }
 }
 
 /// `HashToBinaryTree` (H10): for each hash of 4 bytes, a binary tree of the
@@ -838,7 +877,9 @@ final class _Zopfli {
     required this.numBytes,
     required this.startingDistanceCache,
     required this.nodes,
+    required this.compoundDictionary,
   }) : maxBackwardLimit = (1 << windowBits) - _windowGap,
+       gap = compoundDictionary?.size ?? 0,
        maxZopfliLength = quality <= 10 ? _maxZopfliLenQuality10 : _maxZopfliLenQuality11,
        maxIterations = quality <= 10 ? 1 : 5;
 
@@ -853,6 +894,10 @@ final class _Zopfli {
   final int numBytes;
   final Int32List startingDistanceCache;
   final _Nodes nodes;
+
+  /// The compound dictionary, and its size (`gap`), or 0 without one.
+  final CompoundDictionary? compoundDictionary;
+  final int gap;
   final int maxBackwardLimit;
   final int maxZopfliLength;
   final int maxIterations;
@@ -892,12 +937,14 @@ final class _Zopfli {
     final iLength = nodes.insertLength(pos);
     final distance = nodes.distance[pos];
 
-    // Distances past the start of the copy, or beyond the limit, are
-    // dictionary references, which don't change the last distances; nor does
-    // distance code 0.
+    // Distances past the start of the copy, or beyond the limit, plus the
+    // size of the compound dictionary, are static dictionary references,
+    // which don't change the last distances; nor does distance code 0.
     if (pos == 0) {
       return 0;
-    } else if (distance + cLength <= blockStart + pos && distance <= maxBackwardLimit && nodes.distanceCode(pos) > 0) {
+    } else if (distance + cLength <= blockStart + pos + gap &&
+        distance <= maxBackwardLimit + gap &&
+        nodes.distanceCode(pos) > 0) {
       return pos;
     }
 
@@ -979,9 +1026,9 @@ final class _Zopfli {
           break;
         }
 
-        // A negative backward is a huge unsigned one in C: a dictionary word
-        // to ignore.
-        if (backward < 0 || backward > dictionaryStart) {
+        // A negative backward is a huge unsigned one in C: a static
+        // dictionary word to ignore.
+        if (backward < 0 || backward > dictionaryStart + gap) {
           continue;
         }
 
@@ -997,8 +1044,20 @@ final class _Zopfli {
           }
 
           length = matchLength(ringBuffer, prevIx, ringBuffer, curIxMasked, maxLength);
+        } else if (backward > dictionaryStart) {
+          // In the compound dictionary, of size `gap`.
+          final source = compoundDictionary!.source;
+          final offset = dictionaryStart + gap - backward;
+          final limit = gap - offset < maxLength ? gap - offset : maxLength;
+
+          if (bestLength >= limit || continuation != source[offset + bestLength]) {
+            continue;
+          }
+
+          length = matchLength(source, offset, ringBuffer, curIxMasked, limit);
         } else {
-          // Addressable by a decoder, but not known here.
+          // Addressable by a decoder, but not known here (only with a stream
+          // offset, in C).
           continue;
         }
 
@@ -1030,7 +1089,7 @@ final class _Zopfli {
       for (var j = 0; j < numMatches; j++) {
         final m = matchStart + j;
         final distance = matches.distanceAt(m);
-        final isDictionaryMatch = distance > dictionaryStart;
+        final isDictionaryMatch = distance > dictionaryStart + gap;
         // The last distances were all tried: the normal distance code.
         final distCode = distance + numDistanceShortCodes - 1;
         final distSymbol = distancePrefix(distCode, dist.numDirectCodes, dist.postfixBits);
@@ -1106,7 +1165,7 @@ final class _Zopfli {
       final distance = nodes.distance[next];
       final lengthCode = nodes.lengthCode(next);
       final dictionaryStart = min(blockStart + pos, maxBackwardLimit);
-      final isDictionary = distance > dictionaryStart;
+      final isDictionary = distance > dictionaryStart + gap;
       final distCode = nodes.distanceCode(next);
 
       commands.init(start + i, dist, insertLength, copyLength, lengthCode - copyLength, distCode);
@@ -1129,7 +1188,7 @@ final class _Zopfli {
 
 /// `BrotliCreateZopfliBackwardReferences` (quality 10): the commands of the
 /// shortest path of `ringBuffer[position:position+numBytes]`, appended to
-/// [commands].
+/// [commands], with copies from the [compoundDictionary] too.
 void createZopfliBackwardReferences(
   int numBytes,
   int position,
@@ -1141,8 +1200,9 @@ void createZopfliBackwardReferences(
   BinaryTreeHasher hasher,
   Int32List distanceCache,
   Commands commands,
-  BackwardReferencesState state,
-) {
+  BackwardReferencesState state, {
+  CompoundDictionary? compoundDictionary,
+}) {
   final nodes = _Nodes(numBytes + 1)..init();
   final z = _Zopfli(
     quality: quality,
@@ -1154,6 +1214,7 @@ void createZopfliBackwardReferences(
     numBytes: numBytes,
     startingDistanceCache: distanceCache,
     nodes: nodes,
+    compoundDictionary: compoundDictionary,
   );
   final start = state.numCommands;
 
@@ -1172,6 +1233,12 @@ int _computeShortestPath(_Zopfli z, BinaryTreeHasher hasher) {
   final matches = MatchBuffer(2 * (_maxNumMatchesH10 + 64));
   final storeEnd = numBytes >= maxTreeCompLength ? position + numBytes - maxTreeCompLength + 1 : position;
   final nodes = z.nodes;
+  final compoundDictionary = z.compoundDictionary;
+  final gap = z.gap;
+  // With a compound dictionary, the matches of the hasher and of the
+  // dictionary are merged.
+  final lzMatches = compoundDictionary == null ? matches : MatchBuffer(2 * (_maxNumMatchesH10 + 64));
+  final cdMatches = MatchBuffer(compoundDictionary == null ? 0 : maxCompoundDictionaryMatches);
 
   nodes.length[0] = 0;
   nodes.cost[0] = 0;
@@ -1187,12 +1254,30 @@ int _computeShortestPath(_Zopfli z, BinaryTreeHasher hasher) {
       pos,
       numBytes - i,
       maxDistance,
-      dictionaryStart,
+      dictionaryStart + gap,
       z.dist.maxDistance,
       z.quality,
-      matches,
+      lzMatches,
       0,
     );
+
+    if (compoundDictionary != null) {
+      final cdCount = compoundDictionary.findAllMatches(
+        ringBuffer,
+        mask,
+        pos,
+        compoundDictionaryMinLength,
+        numBytes - i,
+        dictionaryStart,
+        z.dist.maxDistance,
+        cdMatches,
+        0,
+        maxCompoundDictionaryMatches,
+      );
+
+      _mergeMatches(matches, 0, cdMatches, cdCount, lzMatches, numMatches);
+      numMatches += cdCount;
+    }
 
     if (numMatches > 0 && matches.lengthAt(numMatches - 1) > maxZopfliLength) {
       matches.copy(0, numMatches - 1);
@@ -1273,7 +1358,8 @@ int _iterate(_Zopfli z, Uint32List numMatches, MatchBuffer matches) {
 }
 
 /// `BrotliCreateHqZopfliBackwardReferences` (quality 11): two shortest path
-/// searches, the second with the costs of the commands of the first.
+/// searches, the second with the costs of the commands of the first, with
+/// copies from the [compoundDictionary] too.
 void createHqZopfliBackwardReferences(
   int numBytes,
   int position,
@@ -1284,14 +1370,20 @@ void createHqZopfliBackwardReferences(
   BinaryTreeHasher hasher,
   Int32List distanceCache,
   Commands commands,
-  BackwardReferencesState state,
-) {
+  BackwardReferencesState state, {
+  CompoundDictionary? compoundDictionary,
+}) {
   const quality = 11;
   final maxBackwardLimit = (1 << windowBits) - _windowGap;
   final numMatches = Uint32List(numBytes);
   final matches = MatchBuffer(4 * numBytes > 16 ? 4 * numBytes : 16);
   final storeEnd = numBytes >= maxTreeCompLength ? position + numBytes - maxTreeCompLength + 1 : position;
   var curMatchPos = 0;
+  final gap = compoundDictionary?.size ?? 0;
+  // With a compound dictionary, the matches of the hasher and of the
+  // dictionary are merged.
+  final lzMatches = MatchBuffer(compoundDictionary == null ? 0 : 2 * (_maxNumMatchesH10 + 64));
+  final cdMatches = MatchBuffer(compoundDictionary == null ? 0 : maxCompoundDictionaryMatches);
 
   for (var i = 0; i + hasher.hashTypeLength - 1 < numBytes; i++) {
     final pos = position + i;
@@ -1300,20 +1392,41 @@ void createHqZopfliBackwardReferences(
     final maxLength = numBytes - i;
 
     // Enough free slots.
-    matches.ensureCapacity(curMatchPos + _maxNumMatchesH10);
+    matches.ensureCapacity(
+      curMatchPos + _maxNumMatchesH10 + (compoundDictionary == null ? 0 : maxCompoundDictionaryMatches),
+    );
 
-    final numFoundMatches = hasher.findAllMatches(
+    var numFoundMatches = hasher.findAllMatches(
       ringBuffer,
       mask,
       pos,
       maxLength,
       maxDistance,
-      dictionaryStart,
+      dictionaryStart + gap,
       dist.maxDistance,
       quality,
-      matches,
-      curMatchPos,
+      compoundDictionary == null ? matches : lzMatches,
+      compoundDictionary == null ? curMatchPos : 0,
     );
+
+    if (compoundDictionary != null) {
+      final cdCount = compoundDictionary.findAllMatches(
+        ringBuffer,
+        mask,
+        pos,
+        compoundDictionaryMinLength,
+        maxLength,
+        dictionaryStart,
+        dist.maxDistance,
+        cdMatches,
+        0,
+        maxCompoundDictionaryMatches,
+      );
+
+      _mergeMatches(matches, curMatchPos, cdMatches, cdCount, lzMatches, numFoundMatches);
+      numFoundMatches += cdCount;
+    }
+
     final curMatchEnd = curMatchPos + numFoundMatches;
 
     numMatches[i] = numFoundMatches;
@@ -1351,6 +1464,7 @@ void createHqZopfliBackwardReferences(
     numBytes: numBytes,
     startingDistanceCache: distanceCache,
     nodes: nodes,
+    compoundDictionary: compoundDictionary,
   )..model = _CostModel(dist.alphabetSizeLimit, numBytes);
 
   for (var i = 0; i < 2; i++) {
