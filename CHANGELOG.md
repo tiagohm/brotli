@@ -10,6 +10,20 @@
   the `quality` (1 by default) and `windowBits` (22 by default) to use.
   `BrotliEncoderSink.flush` makes everything added so far decodable, as for
   messages over a connection.
+- The encoder takes the other parameters of the reference encoder that change
+  its output: `mode` (`BrotliEncoderMode.generic`, `text` or `font`, for
+  WOFF 2.0 fonts) and `sizeHint`, the expected size of a stream, with which a
+  chunked conversion gives the output of `convert`. `BrotliCodec` takes the
+  `mode` too. `BrotliEncoder.maxCompressedLength` gives the largest output of
+  `convert` for an input length (`BrotliEncoderMaxCompressedSize`).
+- New `maxDecodedLength` option in `BrotliCodec` and `BrotliDecoder`, to decode
+  untrusted data safely: a stream that decompresses to more bytes is rejected
+  with a `BrotliLimitException` (a `BrotliException`), before its data is
+  decompressed, since each meta-block declares its length first.
+- Metadata blocks. `BrotliEncoderSink.addMetadata` writes one after the data
+  added so far (`BROTLI_OPERATION_EMIT_METADATA`), and the new `onMetadata`
+  callback of `BrotliDecoder` receives the content of each one, once the data
+  before it has been output.
 - Streams are now decoded as their input arrives. Before, the chunked
   conversion sink (used by `brotli.decoder.bind`, `Stream.transform` and
   `decodeStream`) collected the whole compressed input and only decoded it when
@@ -33,6 +47,13 @@
 - A stream transformed by `brotli.decoder` now ends after reporting an error
   for an incomplete input. Before, it emitted the error but never a done
   event, so listeners waiting for `onDone` waited forever.
+- Streams with non-empty metadata blocks, as written by
+  `BROTLI_OPERATION_EMIT_METADATA` of the reference encoder, are decoded
+  correctly. As the reference Java decoder, the decoder read an
+  `ISUNCOMPRESSED` bit after the length of a metadata block, which only data
+  meta-blocks have: when the length ended at a byte boundary, it took the first
+  bit of the metadata, and the stream was rejected with "Corrupted padding
+  bits", or its metadata misread.
 
 ## 1.0.0
 

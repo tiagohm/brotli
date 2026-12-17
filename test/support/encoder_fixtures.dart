@@ -38,3 +38,26 @@ const zerosQualities = [0, 1, 2, 4, 5, 9, 10, 11];
 /// [flushQualities], flushed after each of these offsets, then finished.
 const flushOffsets = [1000, 5000, 70000];
 const flushQualities = [0, 1, 2, 3, 4, 5, 7, 9, 10, 11];
+
+/// `<name>.font.q<quality>.w<windowBits>.br`: `test/assets/<name>.txt`
+/// compressed with `BrotliEncoderCompress` in `BROTLI_MODE_FONT`, at each
+/// (quality, windowBits). From quality 4, distances are coded with other
+/// parameters; at qualities 10 and 11, they are a starting point.
+const fontFixtures = {
+  'alice': [(5, 22), (11, 22)],
+  'unicode': [(4, 16), (6, 22), (7, 16), (9, 22), (10, 22), (11, 16)],
+};
+
+/// `unicode.metadata.q<quality>.w16.br`: `unicode.txt` compressed with
+/// `BrotliEncoderCompressStream` and a 16-bit window, at each of
+/// [metadataQualities], with a metadata block of [metadataContent] emitted
+/// (`BROTLI_OPERATION_EMIT_METADATA`) at each (offset in the input, length)
+/// of [metadataBlocks], then one of [finalMetadataLength] bytes after the
+/// whole input, before finishing.
+const metadataBlocks = [(0, 3), (1000, 1), (5000, 0), (5000, 256), (5000, 257), (15000, 1000)];
+const finalMetadataLength = 20;
+const metadataQualities = [0, 1, 2, 3, 4, 5, 9, 10, 11];
+
+/// The content of the metadata block at [index] in [metadataBlocks] (or after
+/// them), of [length] bytes.
+List<int> metadataContent(int index, int length) => [for (var i = 0; i < length; i++) (index * 37 + i * 11) & 0xFF];

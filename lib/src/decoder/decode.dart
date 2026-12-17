@@ -26,6 +26,9 @@ const _initWrite = 12;
 const _write = 13;
 const _copyCompoundDictionary = 14;
 const _readDistance = 15;
+// Not in the Java decoder: a metadata block was read, and the output before
+// it written, so `_decompress` returns to hand it over.
+const _metadataDone = 16;
 
 const _maxHuffmanTableSize = [
   256, 402, 436, 468, 500, 534, 566, 598, //
@@ -282,7 +285,11 @@ void _decodeMetaBlockLength(State s) {
 
   s.metaBlockLength++;
 
-  if (s.inputEnd == 0) {
+  // ISUNCOMPRESSED is only in meta-blocks of data (RFC 7932, section 9.2), as
+  // in the reference C decoder. The Java one also reads it after the length
+  // of a metadata block, which skipped the first bit of its content when no
+  // padding followed the length.
+  if (s.inputEnd == 0 && s.isMetadata == 0) {
     s.isUncompressed = _readFewBits(s, 1);
   }
 }
@@ -714,11 +721,24 @@ void _readNextMetablockHeader(State s) {
       ..headerStep = _readContextMaps;
   }
 
-  // Don't size the ring buffer from a length read past the input.
+  // Don't size the ring buffer, or check the limit or allocate metadata, from
+  // a length read past the input.
   _verify(s);
 
   if (s.isMetadata != 0) {
+    if (s.keepsMetadata != 0) {
+      s.metadata = Uint8List(s.metaBlockLength);
+    }
+
     return;
+  }
+
+  // Every meta-block declares its length, which its data must have: a
+  // stream larger than the limit is rejected before it's decoded.
+  s.declaredOutputLength += s.metaBlockLength;
+
+  if (s.maxOutputLength >= 0 && s.declaredOutputLength > s.maxOutputLength) {
+    throw BrotliLimitException(s.maxOutputLength);
   }
 
   s.expectedTotalSize += s.metaBlockLength;
@@ -1296,17 +1316,59 @@ void _decompress(State s) {
 
         continue;
       case _readMetadata:
+        if (s.keepsMetadata == 0) {
+          while (s.metaBlockLength > 0) {
+            _checkpoint(s);
+
+            _fillBitWindow(s);
+
+            _readFewBits(s, 8);
+            s.metaBlockLength--;
+          }
+
+          s.runningState = _blockStart;
+          continue;
+        }
+
+        final metadata = s.metadata;
+
         while (s.metaBlockLength > 0) {
           _checkpoint(s);
 
           _fillBitWindow(s);
 
-          _readFewBits(s, 8);
+          // Going back to a checkpoint restores the remaining length, so the
+          // bytes read again land where they were.
+          metadata[metadata.length - s.metaBlockLength] = _readFewBits(s, 8);
           s.metaBlockLength--;
         }
 
-        s.runningState = _blockStart;
+        if (metadata.isEmpty) {
+          // Encoders also use empty metadata blocks as padding when they
+          // flush: not reported.
+          s.runningState = _blockStart;
+          continue;
+        }
+
+        // The last bytes may have been read past the input.
+        _verify(s);
+
+        // Write the output decoded before the metadata, so that it comes
+        // first.
+        s
+          ..nextRunningState = _metadataDone
+          ..runningState = _initWrite;
         continue;
+      case _metadataDone:
+        // Hand it over only once, even if decoding resumed from here.
+        if (s.metadata.isNotEmpty) {
+          s
+            ..completedMetadata = s.metadata
+            ..metadata = Uint8List(0);
+        }
+
+        s.runningState = _blockStart;
+        return;
       case _copyUncompressed:
         _saveCheckpoint(s);
         _copyUncompressedData(s);
@@ -2035,15 +2097,36 @@ const _outputChunkSize = 16384;
 /// before decoding starts (see the "Shared Brotli" draft). When large windows
 /// are enabled, streams using the "Large Window Brotli" extension are
 /// accepted.
+///
+/// With `maxOutputLength`, a stream declaring more decompressed bytes is
+/// rejected with a [BrotliLimitException] before they are decoded. With
+/// `onMetadata`, the content of each non-empty metadata block is handed to
+/// it, after the output decoded before the block.
 final class StreamDecoder {
   /// Creates a decoder for input that is [add]ed in chunks, then [close]d.
   StreamDecoder(
     void Function(Uint8List chunk) onChunk, {
     List<int> compoundDictionary = const [],
     bool largeWindow = false,
-  }) : this._(InputStream.streaming(), onChunk, compoundDictionary, largeWindow);
+    int? maxOutputLength,
+    void Function(Uint8List metadata)? onMetadata,
+  }) : this._(
+         InputStream.streaming(),
+         onChunk,
+         compoundDictionary: compoundDictionary,
+         largeWindow: largeWindow,
+         maxOutputLength: maxOutputLength,
+         onMetadata: onMetadata,
+       );
 
-  StreamDecoder._(this._input, this._onChunk, List<int> compoundDictionary, bool largeWindow) {
+  StreamDecoder._(
+    this._input,
+    this._onChunk, {
+    required List<int> compoundDictionary,
+    required bool largeWindow,
+    required int? maxOutputLength,
+    required void Function(Uint8List metadata)? onMetadata,
+  }) : _onMetadata = onMetadata {
     if (compoundDictionary.isNotEmpty) {
       _attachDictionaryChunk(_s, compoundDictionary);
     }
@@ -2053,12 +2136,21 @@ final class StreamDecoder {
       _s.isLargeWindow = 1;
     }
 
+    if (maxOutputLength != null) {
+      _s.maxOutputLength = maxOutputLength;
+    }
+
+    if (onMetadata != null) {
+      _s.keepsMetadata = 1;
+    }
+
     _initState(_s, _input);
   }
 
   final _s = State();
   final InputStream _input;
   final void Function(Uint8List chunk) _onChunk;
+  final void Function(Uint8List metadata)? _onMetadata;
   var _chunk = Uint8List(0);
   var _emitted = 0;
   var _isDone = false;
@@ -2169,6 +2261,13 @@ final class StreamDecoder {
 
         _emit();
 
+        final metadata = s.completedMetadata;
+
+        if (metadata != null) {
+          s.completedMetadata = null;
+          _onMetadata!(metadata);
+        }
+
         if (s.runningState == _finished) {
           _isDone = true;
           _close(s);
@@ -2224,11 +2323,25 @@ final class StreamDecoder {
 
 /// Decodes the Brotli-compressed [data] and returns the decompressed bytes.
 ///
-/// See [StreamDecoder] for [compoundDictionary] and [largeWindow].
-Uint8List decodeBytes(List<int> data, {List<int> compoundDictionary = const [], bool largeWindow = false}) {
+/// See [StreamDecoder] for [compoundDictionary], [largeWindow],
+/// [maxOutputLength] and [onMetadata].
+Uint8List decodeBytes(
+  List<int> data, {
+  List<int> compoundDictionary = const [],
+  bool largeWindow = false,
+  int? maxOutputLength,
+  void Function(Uint8List metadata)? onMetadata,
+}) {
   final builder = BytesBuilder(copy: false);
 
-  StreamDecoder._(InputStream(data), builder.add, compoundDictionary, largeWindow)._decode();
+  StreamDecoder._(
+    InputStream(data),
+    builder.add,
+    compoundDictionary: compoundDictionary,
+    largeWindow: largeWindow,
+    maxOutputLength: maxOutputLength,
+    onMetadata: onMetadata,
+  )._decode();
 
   return builder.takeBytes();
 }

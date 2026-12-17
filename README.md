@@ -13,7 +13,10 @@ compressed data.
   streams and other codecs.
 - **Streaming**: decodes the input as it arrives, with little memory.
 - **Encoding**: compresses at every level, 0 to 11, with the same output as the
-  reference C encoder.
+  reference C encoder, including its font mode and size hint.
+- **Safe with untrusted input**: an optional size limit rejects decompression
+  bombs before decompressing them.
+- **Metadata**: writes and reads the metadata blocks of Brotli streams.
 - **Compound dictionaries**: decodes data compressed with a custom dictionary.
 - **Large windows**: optionally decodes streams created with
   `brotli --large_window`.
@@ -99,7 +102,13 @@ final compressed = brotli.encode(utf8.encode(text)); // A Uint8List.
 // 22 by default):
 const encoder = BrotliEncoder(quality: 5, windowBits: 18);
 final smaller = encoder.convert(bytes);
+
+// Fonts, as in WOFF 2.0 files, compress better in font mode, from level 4:
+final woff2Data = const BrotliEncoder(quality: 11, mode: BrotliEncoderMode.font).convert(fontTables);
 ```
+
+The output of `convert` is at most `BrotliEncoder.maxCompressedLength(length)`
+bytes, a few more than the input: data that doesn't compress is stored as is.
 
 `brotli.encoder` (or any `BrotliEncoder`) transforms a stream too:
 
@@ -107,6 +116,19 @@ final smaller = encoder.convert(bytes);
 await File('data.txt')
     .openRead()
     .transform(brotli.encoder)
+    .pipe(File('data.txt.br').openWrite());
+```
+
+From level 4, inputs of 1 MiB or more compress better when the encoder knows
+their size. `convert` knows it; for a stream, pass it as `sizeHint`, and the
+output is the same as the one of `convert`:
+
+```dart
+final file = File('data.txt');
+
+await file
+    .openRead()
+    .transform(BrotliEncoder(quality: 5, sizeHint: await file.length()))
     .pipe(File('data.txt.br').openWrite());
 ```
 
@@ -146,6 +168,34 @@ with the Dart VM in AOT mode on one machine:
 For comparison, `gzip -1`, `-6` and `-9` give 38.9%, 31.8% and 31.5%. The C
 encoder is two to three times as fast.
 
+Encoding and decoding run synchronously. In a Flutter app, compress or
+decompress large data in another isolate, with `Isolate.run` or `compute`, to
+keep the UI responsive:
+
+```dart
+final compressed = await Isolate.run(() => const BrotliEncoder(quality: 9).convert(data));
+```
+
+### Metadata
+
+Brotli streams can carry metadata blocks, which decoders skip: they don't change
+the decompressed data. `addMetadata` writes one after the data added so far, and
+the `onMetadata` callback of a decoder receives each one, once the data before
+it has been decoded:
+
+```dart
+final sink = brotli.encoder.startChunkedConversion(socket);
+
+sink
+  ..add(utf8.encode('first message'))
+  ..addMetadata(utf8.encode('end of message 1')); // Also flushes.
+
+// On the other side:
+final decoder = BrotliDecoder(onMetadata: (metadata) => print(utf8.decode(metadata)));
+```
+
+Metadata blocks hold up to 16 MiB each, stored without compression.
+
 ### Compound dictionaries
 
 If the data was compressed with a custom dictionary, pass the same dictionary
@@ -169,6 +219,27 @@ final bytes = codec.decode(compressed);
 ```
 
 Note that decoding such a stream may allocate a buffer as large as its window.
+
+### Untrusted input
+
+Brotli compresses so well that a few bytes can decompress to gigabytes. When
+decoding data from untrusted sources, such as HTTP responses, limit the size of
+the decompressed data with `maxDecodedLength`:
+
+```dart
+const codec = BrotliCodec(maxDecodedLength: 10 * 1024 * 1024); // 10 MiB.
+
+try {
+  final bytes = codec.decode(compressed);
+} on BrotliLimitException catch (e) {
+  print('Too large: more than ${e.limit} bytes');
+}
+```
+
+Since every part of a stream declares its length before its data, a stream that
+is too large is rejected before it is decompressed, whether it's decoded at once
+or as a stream. A `BrotliLimitException` is a `BrotliException`, so code that
+rejects invalid data rejects it too.
 
 ### Error handling
 

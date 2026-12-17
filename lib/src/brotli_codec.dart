@@ -37,15 +37,19 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
   /// If [compoundDictionary] is not empty, it's used as a custom (shared)
   /// dictionary, which must be the same one used during compression.
   ///
-  /// Set [largeWindow] to accept streams that use a large window.
+  /// Set [largeWindow] to accept streams that use a large window, and
+  /// [maxDecodedLength] to limit the size of the decompressed data.
   ///
-  /// [quality] and [windowBits] are the parameters of the [encoder]: see
-  /// [BrotliEncoder.quality] and [BrotliEncoder.windowBits].
+  /// [quality], [windowBits] and [mode] are the parameters of the [encoder]:
+  /// see [BrotliEncoder.quality], [BrotliEncoder.windowBits] and
+  /// [BrotliEncoder.mode].
   const BrotliCodec({
     this.compoundDictionary = const [],
     this.largeWindow = false,
+    this.maxDecodedLength,
     this.quality = BrotliEncoder.defaultQuality,
     this.windowBits = BrotliEncoder.defaultWindowBits,
+    this.mode = BrotliEncoderMode.generic,
   });
 
   /// The compression level of the [encoder].
@@ -58,6 +62,11 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
   /// See [BrotliEncoder.windowBits].
   final int windowBits;
 
+  /// The kind of data the [encoder] is tuned for.
+  ///
+  /// See [BrotliEncoder.mode].
+  final BrotliEncoderMode mode;
+
   /// The custom dictionary used for decoding, or an empty list if none.
   final List<int> compoundDictionary;
 
@@ -69,11 +78,21 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
   /// rejected with a [BrotliException] unless this is `true`.
   final bool largeWindow;
 
-  @override
-  BrotliDecoder get decoder => BrotliDecoder(compoundDictionary: compoundDictionary, largeWindow: largeWindow);
+  /// The largest number of bytes that decoding may produce, or `null` for no
+  /// limit.
+  ///
+  /// See [BrotliDecoder.maxDecodedLength].
+  final int? maxDecodedLength;
 
   @override
-  BrotliEncoder get encoder => BrotliEncoder(quality: quality, windowBits: windowBits);
+  BrotliDecoder get decoder => BrotliDecoder(
+    compoundDictionary: compoundDictionary,
+    largeWindow: largeWindow,
+    maxDecodedLength: maxDecodedLength,
+  );
+
+  @override
+  BrotliEncoder get encoder => BrotliEncoder(quality: quality, windowBits: windowBits, mode: mode);
 
   /// Compresses [input] into a complete Brotli stream.
   ///
@@ -83,7 +102,9 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
 
   /// Decodes the Brotli-compressed [encoded] bytes.
   ///
-  /// Throws a [BrotliException] if [encoded] is not valid Brotli data.
+  /// Throws a [BrotliException] if [encoded] is not valid Brotli data, and a
+  /// [BrotliLimitException] if it decompresses to more than
+  /// [maxDecodedLength] bytes.
   @override
   Uint8List decode(List<int> encoded) => decoder.convert(encoded);
 
@@ -127,8 +148,14 @@ final class BrotliCodec extends Codec<List<int>, List<int>> {
 final class BrotliDecoder extends Converter<List<int>, List<int>> {
   /// Creates a Brotli decoder.
   ///
-  /// See [BrotliCodec.compoundDictionary] and [BrotliCodec.largeWindow].
-  const BrotliDecoder({this.compoundDictionary = const [], this.largeWindow = false});
+  /// See [BrotliCodec.compoundDictionary], [BrotliCodec.largeWindow],
+  /// [maxDecodedLength] and [onMetadata].
+  const BrotliDecoder({
+    this.compoundDictionary = const [],
+    this.largeWindow = false,
+    this.maxDecodedLength,
+    this.onMetadata,
+  });
 
   /// The custom dictionary used for decoding, or an empty list if none.
   final List<int> compoundDictionary;
@@ -138,15 +165,69 @@ final class BrotliDecoder extends Converter<List<int>, List<int>> {
   /// See [BrotliCodec.largeWindow].
   final bool largeWindow;
 
+  /// The largest number of bytes that decoding may produce, or `null` for no
+  /// limit.
+  ///
+  /// Brotli compresses so well that a few kilobytes can decompress to
+  /// gigabytes, so set it when decoding untrusted data, such as HTTP
+  /// responses, to keep it from taking all the memory: a larger output is
+  /// rejected with a [BrotliLimitException]. Since each part of a stream
+  /// declares its length before its data, it's rejected before that data is
+  /// decompressed. When decoding a stream, the output emitted until then is
+  /// at most [maxDecodedLength] bytes.
+  ///
+  /// The content of metadata blocks is not counted.
+  final int? maxDecodedLength;
+
+  /// Called with the content of each metadata block of the stream, if not
+  /// `null`.
+  ///
+  /// Brotli streams can carry metadata blocks, which decoders otherwise skip:
+  /// see [BrotliEncoderSink.addMetadata]. This is called, with the whole
+  /// block, once all the decompressed bytes before it have been output, so it
+  /// can mark positions in the output, such as the end of each message.
+  /// Empty metadata blocks, which encoders also write as padding when they
+  /// flush, are not reported.
+  ///
+  /// It's called synchronously while decoding, and must not add input to the
+  /// sink returned by [startChunkedConversion], nor close it. If it throws,
+  /// decoding fails with that error.
+  final void Function(Uint8List metadata)? onMetadata;
+
   /// Decodes the Brotli-compressed [input] bytes.
   ///
-  /// Throws a [BrotliException] if [input] is not valid Brotli data.
+  /// Throws a [BrotliException] if [input] is not valid Brotli data, and a
+  /// [BrotliLimitException] if it decompresses to more than
+  /// [maxDecodedLength] bytes.
   @override
-  Uint8List convert(List<int> input) =>
-      decodeBytes(input, compoundDictionary: compoundDictionary, largeWindow: largeWindow);
+  Uint8List convert(List<int> input) {
+    _checkParameters();
 
+    return decodeBytes(
+      input,
+      compoundDictionary: compoundDictionary,
+      largeWindow: largeWindow,
+      maxOutputLength: maxDecodedLength,
+      onMetadata: onMetadata,
+    );
+  }
+
+  /// Starts a chunked decompression, whose output goes to [sink].
+  ///
+  /// Throws a [RangeError] if [maxDecodedLength] is negative.
   @override
-  ByteConversionSink startChunkedConversion(Sink<List<int>> sink) => _BrotliDecoderSink(sink, this);
+  ByteConversionSink startChunkedConversion(Sink<List<int>> sink) {
+    _checkParameters();
+    return _BrotliDecoderSink(sink, this);
+  }
+
+  void _checkParameters() {
+    final maxDecodedLength = this.maxDecodedLength;
+
+    if (maxDecodedLength != null) {
+      RangeError.checkNotNegative(maxDecodedLength, 'maxDecodedLength');
+    }
+  }
 }
 
 final class _BrotliDecoderSink implements ByteConversionSink {
@@ -155,6 +236,8 @@ final class _BrotliDecoderSink implements ByteConversionSink {
         _sink.add,
         compoundDictionary: decoder.compoundDictionary,
         largeWindow: decoder.largeWindow,
+        maxOutputLength: decoder.maxDecodedLength,
+        onMetadata: decoder.onMetadata,
       );
 
   final Sink<List<int>> _sink;

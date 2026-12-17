@@ -18,8 +18,12 @@ import 'dart:typed_data';
 
 import '../test/support/encoder_fixtures.dart';
 
+const _processOperation = 0;
 const _flushOperation = 1;
 const _finishOperation = 2;
+const _emitMetadataOperation = 3;
+
+const _fontMode = 2;
 
 void main(List<String> args) {
   if (args.length != 1) {
@@ -43,6 +47,14 @@ void main(List<String> args) {
 
     for (final (quality, windowBits) in configs) {
       write('$name.q$quality.w$windowBits.br', c.compress(input, quality, windowBits));
+    }
+  }
+
+  for (final MapEntry(key: name, value: configs) in fontFixtures.entries) {
+    final input = File('test/assets/$name.txt').readAsBytesSync();
+
+    for (final (quality, windowBits) in configs) {
+      write('$name.font.q$quality.w$windowBits.br', c.compress(input, quality, windowBits, mode: _fontMode));
     }
   }
 
@@ -70,6 +82,28 @@ void main(List<String> args) {
         16,
       ),
     );
+  }
+
+  // unicode.txt, with metadata blocks at `metadataBlocks` and at the end.
+  final unicode = File('test/assets/unicode.txt').readAsBytesSync();
+
+  for (final quality in metadataQualities) {
+    final segments = <(Uint8List, int)>[];
+    var start = 0;
+
+    for (final (i, (offset, length)) in metadataBlocks.indexed) {
+      segments
+        ..add((Uint8List.sublistView(unicode, start, offset), _processOperation))
+        ..add((Uint8List.fromList(metadataContent(i, length)), _emitMetadataOperation));
+      start = offset;
+    }
+
+    segments
+      ..add((Uint8List.sublistView(unicode, start), _processOperation))
+      ..add((Uint8List.fromList(metadataContent(metadataBlocks.length, finalMetadataLength)), _emitMetadataOperation))
+      ..add((Uint8List(0), _finishOperation));
+
+    write('unicode.metadata.q$quality.w16.br', c.compressStream(segments, quality, 16));
   }
 }
 
@@ -141,7 +175,7 @@ final class _BrotliEncoderLibrary {
   }
 
   /// `BrotliEncoderCompress`.
-  Uint8List compress(Uint8List input, int quality, int windowBits) {
+  Uint8List compress(Uint8List input, int quality, int windowBits, {int mode = 0}) {
     final capacity = input.length * 2 + 1024;
     final arena = _Arena();
 
@@ -150,7 +184,7 @@ final class _BrotliEncoderLibrary {
       final outputPointer = arena<Uint8>(capacity);
       final size = arena<IntPtr>(1)..value = capacity;
 
-      if (_compress(quality, windowBits, 0, input.length, inputPointer, size, outputPointer) == 0) {
+      if (_compress(quality, windowBits, mode, input.length, inputPointer, size, outputPointer) == 0) {
         throw StateError('BrotliEncoderCompress failed');
       }
 
@@ -182,6 +216,7 @@ final class _BrotliEncoderLibrary {
         availableIn.value = data.length;
         nextIn.value = arena.copy(data);
 
+        // `BROTLI_OPERATION_EMIT_METADATA` takes all the metadata at once.
         do {
           availableOut.value = capacity;
           nextOut.value = outputBuffer;

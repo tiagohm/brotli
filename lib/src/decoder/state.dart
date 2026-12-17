@@ -85,6 +85,18 @@ final class State {
 
   InputStream? input;
 
+  // The largest decompressed output allowed, or -1 for no limit, and the
+  // length of the output that the meta-blocks read so far declare.
+  int maxOutputLength = -1;
+  int declaredOutputLength = 0;
+
+  // Metadata. When [keepsMetadata] is 1, the content of each metadata block
+  // is read into [metadata], then handed over in [completedMetadata] once the
+  // output before it is written.
+  int keepsMetadata = 0;
+  Uint8List metadata = Uint8List(0);
+  Uint8List? completedMetadata;
+
   // Streaming. When the input is not closed, the bit reader may hold less
   // input than it was asked for: [isCareful] is then 1, and [halfWaterline]
   // is lowered to where the received input ends, so the checks past it

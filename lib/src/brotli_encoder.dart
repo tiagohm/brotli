@@ -1,7 +1,28 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'encoder/encode.dart';
+
+/// The kind of data a [BrotliEncoder] is tuned for, as `BrotliEncoderMode` of
+/// the reference encoder.
+enum BrotliEncoderMode {
+  /// Any data. The default.
+  generic,
+
+  /// UTF-8 text.
+  ///
+  /// Like the reference encoder, which accepts it as a hint, it compresses as
+  /// [generic] does: the output is the same.
+  text,
+
+  /// Fonts, as compressed in WOFF 2.0 files.
+  ///
+  /// From quality 4, distances are coded with parameters suited to the
+  /// tables of fonts (1 postfix bit and 12 direct distance codes), as the
+  /// reference encoder does.
+  font,
+}
 
 /// A [Converter] that compresses data with
 /// [Brotli](https://www.rfc-editor.org/rfc/rfc7932).
@@ -24,8 +45,13 @@ import 'encoder/encode.dart';
 final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// Creates a Brotli encoder.
   ///
-  /// See [quality] and [windowBits].
-  const BrotliEncoder({this.quality = defaultQuality, this.windowBits = defaultWindowBits});
+  /// See [quality], [windowBits], [mode] and [sizeHint].
+  const BrotliEncoder({
+    this.quality = defaultQuality,
+    this.windowBits = defaultWindowBits,
+    this.mode = BrotliEncoderMode.generic,
+    this.sizeHint,
+  });
 
   /// The lowest [quality] level.
   static const minQuality = 0;
@@ -44,6 +70,19 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
 
   /// The default [windowBits], as in the reference encoder.
   static const defaultWindowBits = 22;
+
+  /// The largest size of the output of [convert] for an input of
+  /// [inputLength] bytes, with any parameters
+  /// (`BrotliEncoderMaxCompressedSize`).
+  ///
+  /// [convert] stores data that doesn't compress without compressing it, so
+  /// its output is at most a few bytes larger than its input: 4 more per
+  /// 16 KiB, plus 6. A chunked conversion can be larger: each flush and
+  /// metadata block adds to it.
+  static int maxCompressedLength(int inputLength) {
+    RangeError.checkNotNegative(inputLength, 'inputLength');
+    return maxCompressedSize(inputLength);
+  }
 
   /// The compression level: higher levels compress better, but more slowly.
   ///
@@ -71,16 +110,44 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// before it writes this input as one meta-block, unless flushed.
   final int windowBits;
 
+  /// The kind of data to compress, which can tune the encoder.
+  ///
+  /// Only [BrotliEncoderMode.font] changes the output, from quality 4.
+  final BrotliEncoderMode mode;
+
+  /// The expected length of the input of a chunked conversion, in bytes, or
+  /// `null` if unknown (`BROTLI_PARAM_SIZE_HINT`).
+  ///
+  /// From quality 4, the encoder compresses inputs of 1 MiB or more with
+  /// other hash tables and, at levels 5 to 9, may model their literals with
+  /// more contexts. Without a hint, it takes as the length the input received
+  /// when it compresses its first block (at most 256 KiB, plus the rest of the
+  /// chunk being added), so a large input split in small chunks compresses
+  /// as a small one. With the length of the input as the hint, the output is
+  /// the same as the one of [convert]. It doesn't have to be exact, and
+  /// doesn't limit the input.
+  ///
+  /// [convert] uses the length of its input instead.
+  final int? sizeHint;
+
   /// Compresses [input] into a complete Brotli stream.
   ///
-  /// Throws a [RangeError] if [quality] or [windowBits] is out of range.
+  /// Throws a [RangeError] if [quality] or [windowBits] is out of range, or
+  /// if [sizeHint] is negative.
   @override
   Uint8List convert(List<int> input) {
     _checkParameters();
 
     final data = input is Uint8List ? input : Uint8List.fromList(input);
 
-    return encodeBytes(data, 0, data.length, quality: quality, windowBits: windowBits);
+    return encodeBytes(
+      data,
+      0,
+      data.length,
+      quality: quality,
+      windowBits: windowBits,
+      isFont: mode == BrotliEncoderMode.font,
+    );
   }
 
   /// Starts a chunked compression, whose output goes to [sink].
@@ -89,10 +156,12 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
   /// in blocks of `1 << windowBits` bytes, so the output is the same however
   /// the input is split. From level 2, the input goes to the window of the
   /// encoder as it is added, and the output is the one of the reference
-  /// encoder given the same chunks: it guesses the size of the input from the
-  /// first block, which only matters from 1 MiB. Call
+  /// encoder given the same chunks: unless [sizeHint] is given, it guesses
+  /// the size of the input from the first block, which only matters from
+  /// 1 MiB. Call
   /// [BrotliEncoderSink.flush] to compress what was added and make it
-  /// decodable right away, as for messages sent over a connection.
+  /// decodable right away, as for messages sent over a connection, and
+  /// [BrotliEncoderSink.addMetadata] to add metadata to the stream.
   ///
   /// Throws as [convert] for invalid parameters.
   @override
@@ -105,6 +174,12 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
     RangeError.checkValueInInterval(quality, minQuality, maxQuality, 'quality');
 
     RangeError.checkValueInInterval(windowBits, minWindowBits, maxWindowBits, 'windowBits');
+
+    final sizeHint = this.sizeHint;
+
+    if (sizeHint != null) {
+      RangeError.checkNotNegative(sizeHint, 'sizeHint');
+    }
   }
 }
 
@@ -112,14 +187,20 @@ final class BrotliEncoder extends Converter<List<int>, List<int>> {
 ///
 /// At levels 0 and 1, input is buffered until a block of `1 << windowBits`
 /// bytes is complete, then compressed; from level 2, the encoder keeps it in
-/// its window. [flush] compresses the input added so far right away, and
-/// [close] ends the stream.
+/// its window. [flush] compresses the input added so far right away,
+/// [addMetadata] writes metadata after it, and [close] ends the stream.
 ///
-/// The output sink must not call [add], [addSlice], [flush] or [close] while it
-/// receives output: these throw a [StateError] then.
+/// The output sink must not call [add], [addSlice], [flush], [addMetadata] or
+/// [close] while it receives output: these throw a [StateError] then.
 final class BrotliEncoderSink implements ByteConversionSink {
   BrotliEncoderSink._(this._sink, BrotliEncoder encoder)
-    : _encoder = createStreamEncoder(quality: encoder.quality, windowBits: encoder.windowBits),
+    : _encoder = createStreamEncoder(
+        quality: encoder.quality,
+        windowBits: encoder.windowBits,
+        // As the reference encoder, which takes at most 30 bits.
+        sizeHint: min(encoder.sizeHint ?? 0, 1 << 30),
+        isFont: encoder.mode == BrotliEncoderMode.font,
+      ),
       _isBuffered = encoder.quality < 2,
       _blockSize = 1 << encoder.windowBits;
 
@@ -198,6 +279,54 @@ final class BrotliEncoderSink implements ByteConversionSink {
     _checkNotClosed();
     _compress(_buffer, 0, _buffered, EncoderOperation.flush);
     _buffered = 0;
+  }
+
+  /// The largest length of the metadata of [addMetadata]: 16 MiB.
+  static const maxMetadataLength = 1 << 24;
+
+  /// Compresses the input added so far, then writes [metadata] into the
+  /// stream, as a metadata block.
+  ///
+  /// Decoders skip metadata blocks, so they don't change the decompressed
+  /// data; a `BrotliDecoder` with an `onMetadata` callback receives them,
+  /// once the data added before them is decoded. They can carry information
+  /// beside the data, or mark positions in it, such as the end of each
+  /// message. The output is the same as the one of the reference encoder with
+  /// `BROTLI_OPERATION_EMIT_METADATA`.
+  ///
+  /// Like a [flush], it ends a meta-block, so that a decoder can output the
+  /// data added before the metadata, and adding metadata often hurts
+  /// compression. The metadata is stored as is, uncompressed.
+  ///
+  /// Throws an [ArgumentError] if [metadata] is longer than
+  /// [maxMetadataLength].
+  void addMetadata(List<int> metadata) {
+    _checkNotClosed();
+
+    if (metadata.length > maxMetadataLength) {
+      throw ArgumentError.value(
+        metadata,
+        'metadata',
+        'Metadata is longer than $maxMetadataLength bytes (${metadata.length})',
+      );
+    }
+
+    // The buffered input goes first, as it would have to the reference
+    // encoder, which doesn't buffer it.
+    if (_buffered > 0) {
+      _compress(_buffer, 0, _buffered, EncoderOperation.process);
+      _buffered = 0;
+    }
+
+    final data = metadata is Uint8List ? metadata : Uint8List.fromList(metadata);
+
+    _isCompressing = true;
+
+    try {
+      _encoder.emitMetadata(data, 0, data.length, _sink.add);
+    } finally {
+      _isCompressing = false;
+    }
   }
 
   /// Compresses the buffered input, ends the stream, and closes the output
